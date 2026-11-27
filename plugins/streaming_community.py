@@ -25,7 +25,7 @@ default_library = "shows"
 
 YEAR_TAIL = re.compile(r"\(\d{4}\)\s*$")
 EPISODE_NAME = re.compile(r"S\d{1,2}\s*E\d{1,4}", re.IGNORECASE)
-ORDER_PREFIX = re.compile(r"^MCU \d+\.\d+ - ")
+ORDER_PREFIX = re.compile(r"^MCU \d+(?:\.\d+)+ - ")
 
 
 def detect(ctx: DetectContext) -> Detected:

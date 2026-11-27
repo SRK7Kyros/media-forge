@@ -103,6 +103,35 @@ def test_mcu_double_digit_order_sorts_after_single_digit() -> None:
     assert franchise.sort_title(early) < franchise.sort_title(late)
 
 
+def test_mcu_three_part_order_reads_every_part() -> None:
+    match = franchise.resolve("MCU 3.10.1 - Avengers - Endgame Encore")
+    assert match is not None
+    assert match.order == (3, 10, 1)
+    assert match.clean_title == "Avengers - Endgame Encore"
+    assert franchise.sort_title(match) == "MCU 03.10.01"
+
+
+def test_the_plugin_reads_a_three_part_order_prefix() -> None:
+    import plugins.streaming_community as plugin
+
+    assert plugin.ORDER_PREFIX.match("MCU 5.05.1 - X-Men (2000)")
+    assert plugin.ORDER_PREFIX.match("MCU 3.10 - Avengers - Endgame")
+    assert not plugin.ORDER_PREFIX.match("X-Men (2000)")
+
+
+def test_mcu_prequel_slot_sorts_between_its_neighbours() -> None:
+    before = franchise.resolve("MCU 5.05 - Deadpool 2")
+    slot = franchise.resolve("MCU 5.05.1 - X-Men")
+    after = franchise.resolve("MCU 5.06 - Deadpool & Wolverine")
+    assert before is not None and slot is not None and after is not None
+    assert slot.clean_title == "X-Men"
+    assert (
+        franchise.sort_title(before)
+        < franchise.sort_title(slot)
+        < franchise.sort_title(after)
+    )
+
+
 def test_star_wars_uses_roman_numerals_and_keeps_its_name() -> None:
     match = franchise.resolve("Star Wars - Episodio IV - Una nuova speranza")
     assert match is not None

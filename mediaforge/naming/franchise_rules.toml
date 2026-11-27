@@ -2,7 +2,8 @@
 #
 # `match` is applied to the folder name with its trailing "(YYYY)" removed.
 # `order` says how the watch-order number is decoded from the match:
-#   dotted -> group "order" is "4.1"  => (4, 1)   [int parts, never floats]
+#   dotted -> group "order" is "4.1"  => (4, 1)   [int parts, never floats;
+#             one or more parts, so "3.10.1" => (3, 10, 1)]
 #   roman  -> group "roman" is "IV"   => (4,)
 #   int    -> group "num"  is "2"     => (2,)
 #   table  -> the whole folder name is looked up in `table`
@@ -13,7 +14,7 @@
 key = "MCU"
 sort_key = "MCU"
 set_name = "Marvel Cinematic Universe"
-match = '^MCU\s+(?P<order>\d+\.\d+)\s+-\s+(?P<title>.+)$'
+match = '^MCU\s+(?P<order>\d+(?:\.\d+)+)\s+-\s+(?P<title>.+)$'
 order = "dotted"
 strip = true
 
