@@ -16,8 +16,11 @@ numbers a show built out of separate series 1-47 inside each season.
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 #: ``absolute`` keeps the provider's global episode number in the file name
 #: (season 17 of One Piece holds 693-748, so the file is ``S17E700``).
@@ -124,6 +127,27 @@ def _spans(raw: object, where: str) -> tuple[SeasonSpan, ...]:
     return tuple(spans)
 
 
+def place(show: ShowSeasons | None, absolute: int) -> tuple[int, int]:
+    """Season and episode for one absolute number; flat ``Season 01`` when unmapped.
+
+    An absolute number past the snapshot is not an error: the map is taken on a
+    date, the downloader keeps going, and a flat entry is still better than
+    dropping the episode.
+    """
+    if show is None:
+        return 1, absolute
+    resolved = show.resolve(absolute)
+    if resolved is not None:
+        return resolved
+    logger.warning(
+        "%s: episode %d is past the season map, which covers 1-%d; keeping it in Season 01",
+        show.title,
+        absolute,
+        show.episode_count,
+    )
+    return 1, absolute
+
+
 def find(
     entries: tuple[ShowSeasons, ...], title: str, year: int | None
 ) -> ShowSeasons | None:
@@ -165,4 +189,5 @@ __all__ = [
     "find",
     "load",
     "parse",
+    "place",
 ]

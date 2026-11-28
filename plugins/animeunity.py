@@ -11,7 +11,6 @@ instead of one flat ``Season 01``; see :mod:`mediaforge.naming.seasons`.
 
 from __future__ import annotations
 
-import logging
 import re
 from collections import defaultdict
 from collections.abc import Mapping
@@ -28,8 +27,6 @@ name = "animeunity (Italian dub)"
 version = "2"
 priority = 10
 default_library = "anime"
-
-logger = logging.getLogger(__name__)
 
 #: The map ships beside the plugin; ``MF_SEASON_MAP`` points at another file.
 SEASON_MAP = Path(__file__).with_name("anime_seasons.json")
@@ -103,18 +100,7 @@ def _item(source, layout: naming.Layout) -> PlannedItem:
 
 def _place(show: seasonmap.ShowSeasons | None, number: int) -> tuple[int, int]:
     """Season and episode for one absolute number; flat ``Season 01`` when unmapped."""
-    if show is None:
-        return 1, number
-    resolved = show.resolve(number)
-    if resolved is not None:
-        return resolved
-    logger.warning(
-        "%s: episode %d is past the season map, which covers 1-%d; keeping it in Season 01",
-        show.title,
-        number,
-        show.episode_count,
-    )
-    return 1, number
+    return seasonmap.place(show, number)
 
 
 def plan(ctx: PlanContext):

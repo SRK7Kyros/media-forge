@@ -5,27 +5,51 @@ sidecar beside every title, ``(<year>)`` at the end of most folder names, and
 either one ``<Folder> <res>.mkv`` movie file or ``<Folder> <res> - SxxEyy.mkv``
 episodes. The order prefix (``MCU 4.2 - ``) is read, then dropped from the name
 and carried in the NFO instead.
+
+A third shape sits in the same tree: the downloader's anime runs
+(``<Folder> <res> - E001.mkv``), absolute-numbered and with no season, which go
+to the anime library through the same season snapshot the animeunity plugin
+uses. Without that, every folder became one movie and every episode after the
+first was dropped as a collision.
 """
 
 from __future__ import annotations
 
 import re
 from collections import defaultdict
+from collections.abc import Mapping
+from pathlib import Path
 
 from mediaforge import naming
 from mediaforge.models import PlannedItem
 from mediaforge.naming import franchise, parse
+from mediaforge.naming import seasons as seasonmap
 from mediaforge.plugin_api import DetectContext, Detected, PlanContext, read_bool
 
 id = "streaming_community"
 name = "streaming-community downloader"
-version = "1"
+version = "2"
 priority = 10
 default_library = "shows"
+
+#: The season snapshot ships beside the plugin; ``MF_SEASON_MAP`` overrides it.
+SEASON_MAP = Path(__file__).with_name("anime_seasons.json")
 
 YEAR_TAIL = re.compile(r"\(\d{4}\)\s*$")
 EPISODE_NAME = re.compile(r"S\d{1,2}\s*E\d{1,4}", re.IGNORECASE)
 ORDER_PREFIX = re.compile(r"^MCU \d+(?:\.\d+)+ - ")
+ABSOLUTE_EPISODE = re.compile(r"\s+-\s+E(?P<num>\d{1,4})$", re.IGNORECASE)
+
+
+def _season_map_path(options: Mapping[str, str]) -> Path:
+    configured = options.get("MF_SEASON_MAP", "").strip()
+    return Path(configured).expanduser() if configured else SEASON_MAP
+
+
+def _absolute_number(name: str) -> int | None:
+    """``"Bleach (2004) 1080p - E001.mkv"`` → ``1``; a movie name → ``None``."""
+    match = ABSOLUTE_EPISODE.search(Path(name).stem)
+    return int(match.group("num")) if match is not None else None
 
 
 def detect(ctx: DetectContext) -> Detected:
@@ -80,6 +104,11 @@ def plan(ctx: PlanContext):
     sorttitle = read_bool(ctx.options, "MF_NFO_SORTTITLE", True)
     set_enabled = read_bool(ctx.options, "MF_NFO_SET", True)
     emit_nfo = read_bool(ctx.options, "MF_NFO_ENABLED", True)
+    map_entries = (
+        ()
+        if read_bool(ctx.options, "MF_ANIME_SINGLE_SEASON", False)
+        else seasonmap.load(_season_map_path(ctx.options))
+    )
 
     by_dir: dict[str, list] = defaultdict(list)
     for media in ctx.files:
@@ -97,7 +126,16 @@ def plan(ctx: PlanContext):
 
         episodes = [(m, parse.parse_season_episode(m.path.name)) for m in files]
         shows = [(m, ref) for m, ref in episodes if ref is not None]
-        movies = [m for m, ref in episodes if ref is None]
+        numbered: list[tuple] = []
+        movies = []
+        for media, ref in episodes:
+            if ref is not None:
+                continue
+            number = _absolute_number(media.path.name)
+            if number is None:
+                movies.append(media)
+            else:
+                numbered.append((media, number))
 
         if shows:
             show_nfo = (
@@ -119,6 +157,15 @@ def plan(ctx: PlanContext):
                 )
                 yield _item(media, layout)
 
+        if numbered:
+            yield from _anime_items(
+                numbered,
+                title_year,
+                map_entries,
+                emit_nfo=emit_nfo,
+                sorttitle=sorttitle,
+            )
+
         for media in movies:
             layout = naming.movie_layout(
                 "movies",
@@ -130,3 +177,34 @@ def plan(ctx: PlanContext):
                 set_enabled=set_enabled,
             )
             yield _item(media, layout)
+
+
+def _anime_items(numbered, title_year, map_entries, *, emit_nfo: bool, sorttitle: bool):
+    """Absolute episodes of one folder, laid out in the anime library."""
+    show_title = parse.clean_show_title(title_year.base)
+    folder = naming.clone_folder(show_title, title_year.year)
+    show = seasonmap.find(map_entries, show_title, title_year.year)
+    show_nfo = (
+        naming.tvshow_spec(
+            None,
+            display_order=None if show is not None else "absolute",
+            sorttitle=sorttitle,
+            empty=show is not None,
+        )
+        if emit_nfo
+        else None
+    )
+    for media, number in numbered:
+        season, episode = seasonmap.place(show, number)
+        layout = naming.episode_layout(
+            "anime",
+            folder,
+            season,
+            episode,
+            media.path.suffix.lower(),
+            None,
+            show_nfo=show_nfo,
+            emit_episode_nfo=emit_nfo,
+            sorttitle=sorttitle,
+        )
+        yield _item(media, layout)

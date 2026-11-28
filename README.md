@@ -204,7 +204,9 @@ the daemon was down, without waiting for an event that will never arrive.
 
 Absolute-numbered anime (`One Piece … - 700.mp4`) lands in one flat
 `Season 01` with `<displayorder>absolute</displayorder>`, so Jellyfin matches
-episode 700 against TMDB's absolute list. A show listed in
+episode 700 against TMDB's absolute list. Detection is a file-name shape, not a
+root: `<show> - E001.mkv` in another root (a downloader's anime runs) follows the
+same rules. A show listed in
 `plugins/anime_seasons.json` instead gets **its provider's seasons**:
 
 ```json

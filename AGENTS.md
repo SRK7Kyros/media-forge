@@ -48,9 +48,14 @@ the source in place. **Never call, restore or re-implement that tool.**
 
 ## Environment on this host
 
-- Real sources: `D:\Shows\streaming-community` (movies + series),
-  `D:\Shows\animeunity` (absolute-numbered anime; One Piece is mapped to its TMDB
-  arc seasons, the other shows stay flat). Clone root: `D:\Media\Jellyfin`.
+- Real source: `D:\Shows\streaming-community` — one root for movies, `SxxEyy`
+  series **and** the downloader's absolute-numbered anime runs
+  (`<Folder> <res> - E001.mkv`). The `streaming_community` plugin sends the last
+  shape to the anime library, through `plugins/anime_seasons.json` when the show
+  is mapped (One Piece gets its TMDB arc seasons) and flat `Season 01` with
+  `displayorder=absolute` otherwise. `D:\Shows\animeunity` was removed on
+  2026-11-28 and its root is disabled; the `animeunity` plugin stays for a tree of
+  that shape. Clone root: `D:\Media\Jellyfin`.
 - State/logs: `C:\ProgramData\media-forge`. Scheduled task name: `MediaForge`
   (runs as **the user**, S4U, at startup + every 5 min). `.venv` carries the one
   runtime dependency, `watchdog>=4`; the daemon spawns its children with
