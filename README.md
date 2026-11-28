@@ -106,13 +106,16 @@ environment. `example.env` documents every key; the ones that matter first:
 
 ```ini
 MF_CLONE_ROOT=D:\Media\Jellyfin
-MF_SOURCE_SHOWS=D:\Shows\streaming-community
-MF_SOURCE_ANIME=D:\Shows\animeunity
+MF_SOURCE_SHOWS=D:\Shows\my-library
+MF_SOURCE_ANIME=D:\Shows\my-anime
 MF_JELLYFIN_API_KEY=            # empty = maintain the tree, never ask Jellyfin to rescan
 ```
 
 - Sources are `MF_SOURCE_<ROOT_ID>`; any number of them exist, each is matched to a
 plugin by content, not by name. `MF_PLUGIN_OVERRIDE_<ROOT_ID>=<plugin id>` pins one.
+A library that nests titles by provider (`<library>/<provider>/<title>/`) needs **one
+root per provider folder**: a plugin names the show from the first path component
+under its root, so a root above the provider level would make the provider the show.
 `MF_ANIME_SINGLE_SEASON` and `plugins/anime_seasons.json` control the anime season
 layout (see *Anime season layout* below); `MF_SEASON_MAP` points the plugin at a
 different map file when the shipped one is not yours to edit.

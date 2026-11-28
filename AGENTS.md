@@ -48,14 +48,18 @@ the source in place. **Never call, restore or re-implement that tool.**
 
 ## Environment on this host
 
-- Real source: `D:\Shows\streaming-community` — one root for movies, `SxxEyy`
-  series **and** the downloader's absolute-numbered anime runs
-  (`<Folder> <res> - E001.mkv`). The `streaming_community` plugin sends the last
-  shape to the anime library, through `plugins/anime_seasons.json` when the show
-  is mapped (One Piece gets its TMDB arc seasons) and flat `Season 01` with
+- Real sources: **one root per downloader plugin**, because `streaming-community`
+  stores its library as `content/<plugin id>/<title>/` since 2026-11-28 —
+  `MF_SOURCE_ANIMEUNITY=D:\Shows\streaming-community\animeunity` and
+  `MF_SOURCE_STREAMINGCOMMUNITYZ=D:\Shows\streaming-community\streamingcommunityz`,
+  both pinned with `MF_PLUGIN_OVERRIDE_*=streaming_community` (a per-source root
+  holds only title folders, so the JSON-sidecar score alone stays below 0.60).
+  The plugin sends absolute-numbered anime runs (`<Folder> <res> - E001.mkv`) to
+  the anime library, through `plugins/anime_seasons.json` when the show is mapped
+  (One Piece gets its TMDB arc seasons) and flat `Season 01` with
   `displayorder=absolute` otherwise. `D:\Shows\animeunity` was removed on
-  2026-11-28 and its root is disabled; the `animeunity` plugin stays for a tree of
-  that shape. Clone root: `D:\Media\Jellyfin`.
+  2026-11-28; the `animeunity` plugin stays for a tree of that shape. Clone root:
+  `D:\Media\Jellyfin`.
 - State/logs: `C:\ProgramData\media-forge`. Scheduled task name: `MediaForge`
   (runs as **the user**, S4U, at startup + every 5 min). `.venv` carries the one
   runtime dependency, `watchdog>=4`; the daemon spawns its children with
@@ -143,6 +147,16 @@ the source in place. **Never call, restore or re-implement that tool.**
   would be dropped (and every library marked dirty) before anyone noticed. The
   sweep skips a root whose path is not a directory, reports `paused_roots`, and
   resumes on its own; the watch log prints the transition once.
+- **A removed `MF_SOURCE_*` survives in a running daemon's children.** `config`
+  loads `.env` into `os.environ`, and the daemon spawns `sync`/`sweep` children
+  that inherit it; deleting the key from `.env` does not remove it from the
+  already-started process. On 2026-11-28 the stale `MF_SOURCE_SHOWS` still named
+  the library's *parent* after the per-source split, so a child synced
+  `D:\Shows\streaming-community` and every video landed under a show named
+  `animeunity` / `streamingcommunityz` (332 links, ~1 900 links pruned). Tell:
+  `mediaforge status` listed a `shows` root that was no longer in `.env`. After
+  editing the source set: stop the task, **kill the `-m mediaforge daemon` pair**,
+  start it again, and confirm `status` names exactly the configured roots.
 - **`repointed N` on nearly every shows run is `streaming-community` rewriting the
   source, not a link bug.** `refetch --resolution-only` replaces a file (new inode)
   and the clone keeps the old one until the next pass relinks it, so a steady trickle
