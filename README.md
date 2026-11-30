@@ -230,15 +230,30 @@ schema rejects gaps, duplicates, season 0 and descending order. A show without
 an entry keeps the flat layout; `MF_ANIME_SINGLE_SEASON=true` forces the flat
 layout for every show.
 
+A provider may also publish one **entry per season** instead of one global
+numbering: AnimeUnity splits `My Hero Academia` (2016) into `My Hero Academia 2`
+(2017), `… 3` (2018) and so on, each numbering its episodes from 1, so the tree
+holds one folder per season. A numbered folder whose base is a sibling is folded
+onto that sibling — one folder, the suffix as the season, the file's own number
+as the episode — and the family writes the same empty `tvshow.nfo`. The rule
+refuses to guess: the base must be an unambiguous sibling, the suffix must be
+2–30, the family must publish a `2` (a lone `Macross 7` or `Black Jack 21` is a
+different series in the franchise, not season 7), the numbered folder must hold
+two or more videos (`Gintama 2` is a film), and a season may not premiere before
+its base. Measured over the whole catalogue on 2026-11-30 (6 290 entries): 367 of
+374 such families qualify. The known miss is a numbered sequel the metadata
+provider treats as its own show — `Gunbuster 2` is `Diebuster` — which lands as a
+wrong season rather than as lost media.
+
 Mapped shows write a `tvshow.nfo` that **asserts no display order** (Jellyfin's
 default is TMDB's own seasons). That empty file matters: it displaces the
 `absolute` an earlier run wrote, and a leftover `tvshow.nfo` is never pruned
 while its folder still holds links.
 
 Jellyfin keeps the display order **per series, not per folder**, so a series
-first scanned under the flat layout keeps `absolute` however often it rescans;
-clear it once with `POST /Items/{id}` (`DisplayOrder: ""`, full DTO — see
-`AGENTS.md`). Season *names* ("Saga Di Dressrosa") are TMDb's `ImportSeasonName`
+first scanned under the flat layout — which is every show that has just gained
+seasons this way — keeps `absolute` however often it rescans; clear it once with
+`POST /Items/{id}` (`DisplayOrder: ""`, full DTO — see `AGENTS.md`). Season *names* ("Saga Di Dressrosa") are TMDb's `ImportSeasonName`
 setting, not something this tool writes. One order per series is also why the
 arc and the flat view cannot both exist in a single library: the seeded layout
 gives arc seasons *and* absolute episode numbers (`S17E700`), and a second,

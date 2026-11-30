@@ -88,3 +88,42 @@ def test_a_real_movie_is_still_one_movie() -> None:
     assert len(items) == 1
     assert items[0].target.library == "movies"
     assert items[0].target.relative.name == "Iron Man (2008).mkv"
+
+
+def test_a_numbered_sibling_joins_its_show_as_the_next_season() -> None:
+    items = _plan(
+        _media("My Hero Academia (2016)", "My Hero Academia (2016) 1080p - E01.mkv", 1),
+        _media("My Hero Academia 2 (2017)", "My Hero Academia 2 (2017) 1080p - E01.mkv", 2),
+        _media("My Hero Academia 2 (2017)", "My Hero Academia 2 (2017) 1080p - E02.mkv", 3),
+    )
+
+    folder = PurePath("My Hero Academia (2016)")
+    assert [item.target.relative for item in items] == [
+        folder / "Season 01" / "My Hero Academia (2016) - S01E01.mkv",
+        folder / "Season 02" / "My Hero Academia (2016) - S02E01.mkv",
+        folder / "Season 02" / "My Hero Academia (2016) - S02E02.mkv",
+    ]
+
+
+def test_a_split_show_does_not_assert_absolute_display_order() -> None:
+    items = _plan(
+        _media("My Hero Academia (2016)", "My Hero Academia (2016) 1080p - E01.mkv", 1),
+        _media("My Hero Academia 2 (2017)", "My Hero Academia 2 (2017) 1080p - E01.mkv", 2),
+        _media("My Hero Academia 2 (2017)", "My Hero Academia 2 (2017) 1080p - E02.mkv", 3),
+    )
+
+    for item in items:
+        show_nfo = next(spec for path, spec in item.nfos if path.name == "tvshow.nfo")
+        assert "displayorder" not in dict(show_nfo.elements)
+
+
+def test_a_one_video_numbered_folder_stays_its_own_show() -> None:
+    items = _plan(
+        _media("Gintama (2006)", "Gintama (2006) 1080p - E01.mkv", 1),
+        _media("Gintama (2006)", "Gintama (2006) 1080p - E02.mkv", 2),
+        _media("Gintama 2 (2017)", "Gintama 2 (2017) 1080p - E01.mkv", 3),
+    )
+
+    assert items[2].target.relative == (
+        PurePath("Gintama 2 (2017)") / "Season 01" / "Gintama 2 (2017) - S01E01.mkv"
+    )

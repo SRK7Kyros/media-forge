@@ -138,6 +138,45 @@ def _plan(options: dict[str, str]):
     return list(plugin.module.plan(ctx))
 
 
+def _split_media(folder: str, number: int) -> MediaFile:
+    name = f"{folder} - {number:02d}.mp4"
+    return MediaFile(
+        path=Path(folder) / name,
+        relpath=PurePath(folder, name),
+        size=4096,
+        mtime_ns=0,
+        dev=1,
+        ino=1000 + number,
+        root_id="anime",
+    )
+
+
+def test_a_numbered_sibling_becomes_the_next_season_of_its_base() -> None:
+    plugin = next(entry for entry in load_plugins(PLUGIN_DIR) if entry.plugin_id == "animeunity")
+    ctx = PlanContext(
+        root_id="anime",
+        root_path=Path("D:/Shows/animeunity"),
+        files=(
+            _split_media("My Hero Academia (2016)", 1),
+            _split_media("My Hero Academia 2 (2017)", 1),
+            _split_media("My Hero Academia 2 (2017)", 2),
+        ),
+        dirs=(),
+        options={},
+    )
+
+    items = list(plugin.module.plan(ctx))
+    folder = PurePath("My Hero Academia (2016)")
+    assert [item.target.relative for item in items] == [
+        folder / "Season 01" / "My Hero Academia (2016) - S01E01.mp4",
+        folder / "Season 02" / "My Hero Academia (2016) - S02E01.mp4",
+        folder / "Season 02" / "My Hero Academia (2016) - S02E02.mp4",
+    ]
+    for item in items:
+        show_nfo = next(spec for path, spec in item.nfos if path.name == "tvshow.nfo")
+        assert "displayorder" not in dict(show_nfo.elements)
+
+
 @pytest.mark.parametrize(
     ("options", "expected"),
     [

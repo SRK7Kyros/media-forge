@@ -6,7 +6,10 @@ name carries ``Movie`` (Haikyu). Episode integers are never assumed contiguous:
 ``Inazuma Eleven (ITA) (2008)`` has 126 files and a hole before 127.
 
 A show listed in ``anime_seasons.json`` is laid out in its provider's seasons
-instead of one flat ``Season 01``; see :mod:`mediaforge.naming.seasons`.
+instead of one flat ``Season 01``; see :mod:`mediaforge.naming.seasons`. A show
+the provider splits into numbered entries (``My Hero Academia``, ``My Hero
+Academia 2``) keeps one folder here too: the numbered sibling is season *n* of
+the entry it names; see :mod:`mediaforge.naming.split_seasons`.
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ from pathlib import Path
 
 from mediaforge import naming
 from mediaforge.models import PlannedItem
-from mediaforge.naming import parse
+from mediaforge.naming import parse, split_seasons
 from mediaforge.naming import seasons as seasonmap
 from mediaforge.plugin_api import DetectContext, Detected, PlanContext, read_bool
 
@@ -98,8 +101,16 @@ def _item(source, layout: naming.Layout) -> PlannedItem:
     )
 
 
-def _place(show: seasonmap.ShowSeasons | None, number: int) -> tuple[int, int]:
-    """Season and episode for one absolute number; flat ``Season 01`` when unmapped."""
+def _place(
+    show: seasonmap.ShowSeasons | None, number: int, season: int | None = None
+) -> tuple[int, int]:
+    """Season and episode for one absolute number; flat ``Season 01`` when unmapped.
+
+    ``season`` is the season a numbered sibling folder stands for; its episodes
+    restart at 1, so the snapshot cannot place them.
+    """
+    if show is None and season is not None:
+        return season, number
     return seasonmap.place(show, number)
 
 
@@ -122,9 +133,14 @@ def plan(ctx: PlanContext):
             continue
         by_dir[parts[0]].append(media)
 
+    split_into_seasons = split_seasons.resolve(
+        (name, len(files)) for name, files in by_dir.items()
+    )
+
     for dir_name in sorted(by_dir):
         files = sorted(by_dir[dir_name], key=lambda m: m.path.name)
-        title_year = parse.split_year(dir_name)
+        season_ref = split_into_seasons.get(dir_name)
+        title_year = parse.split_year(season_ref.anchor if season_ref else dir_name)
         show_title = parse.clean_show_title(title_year.base)
 
         if len(files) == 1 and hints.search(show_title):
@@ -143,19 +159,22 @@ def plan(ctx: PlanContext):
 
         folder = naming.clone_folder(show_title, title_year.year)
         show = seasonmap.find(map_entries, show_title, title_year.year)
+        split = show is None and season_ref is not None
         show_nfo = None
         if emit_nfo:
             show_nfo = naming.tvshow_spec(
                 None,
-                display_order=None if show is not None else "absolute",
+                display_order=None if show is not None or split else "absolute",
                 sorttitle=sorttitle,
-                empty=show is not None,
+                empty=show is not None or split,
             )
         for media in files:
             number = parse.parse_absolute_episode(media.path.name, title_year.base)
             if number is None:
                 continue
-            season, episode = _place(show, number)
+            season, episode = _place(
+                show, number, None if season_ref is None else season_ref.season
+            )
             layout = naming.episode_layout(
                 "anime",
                 folder,

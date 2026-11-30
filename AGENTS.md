@@ -57,7 +57,11 @@ the source in place. **Never call, restore or re-implement that tool.**
   The plugin sends absolute-numbered anime runs (`<Folder> <res> - E001.mkv`) to
   the anime library, through `plugins/anime_seasons.json` when the show is mapped
   (One Piece gets its TMDB arc seasons) and flat `Season 01` with
-  `displayorder=absolute` otherwise. `D:\Shows\animeunity` was removed on
+  `displayorder=absolute` otherwise. A show the provider split into one entry per
+  season (`My Hero Academia`, `My Hero Academia 2`, …) folds those siblings onto
+  one folder as seasons 1-N (`mediaforge/naming/split_seasons.py`; the rule and
+  its catalogue measurement are in `README.md`, *Anime season layout*).
+  `D:\Shows\animeunity` was removed on
   2026-11-28; the `animeunity` plugin stays for a tree of that shape. Clone root:
   `D:\Media\Jellyfin`.
 - State/logs: `C:\ProgramData\media-forge`. Scheduled task name: `MediaForge`
@@ -89,7 +93,10 @@ the source in place. **Never call, restore or re-implement that tool.**
   number of rescan and refresh runs. Changing it means `POST /Items/{id}` with
   `DisplayOrder` set (which queues a full refresh itself), and that endpoint writes
   every other field unconditionally, so round-trip the full DTO from `GET /Items/{id}`
-  instead of posting a partial one. The valid values for the TMDB provider are
+  instead of posting a partial one. **On 12.4 that read is `/Users/{uid}/Items/{id}`:
+  `GET /Items/{id}` answers 400 while `POST /Items/{id}` keeps working** (measured
+  2026-11-30 on `My Hero Academia`, whose split seasons made the same clear
+  necessary). The valid values for the TMDB provider are
   `originalAirDate|absolute|dvd|digital|storyArc|production|tv`; empty = the
   provider's own seasons. **Never write `aired`** — it is the episode NFO's
   premiere-date element, not a display order. One Piece (series `864fc5f1…`) carried

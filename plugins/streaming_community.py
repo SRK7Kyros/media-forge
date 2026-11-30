@@ -11,6 +11,12 @@ A third shape sits in the same tree: the downloader's anime runs
 to the anime library through the same season snapshot the animeunity plugin
 uses. Without that, every folder became one movie and every episode after the
 first was dropped as a collision.
+
+A fourth shape is that run's multi-season form: the provider publishes every
+season as its own entry (``My Hero Academia 2``, ``My Hero Academia 3``), so the
+tree holds one folder per season, each numbering its episodes from 1 again.
+:mod:`mediaforge.naming.split_seasons` folds those folders back onto the sibling
+that is season 1, because the metadata provider has one show with N seasons.
 """
 
 from __future__ import annotations
@@ -22,7 +28,7 @@ from pathlib import Path
 
 from mediaforge import naming
 from mediaforge.models import PlannedItem
-from mediaforge.naming import franchise, parse
+from mediaforge.naming import franchise, parse, split_seasons
 from mediaforge.naming import seasons as seasonmap
 from mediaforge.plugin_api import DetectContext, Detected, PlanContext, read_bool
 
@@ -117,8 +123,13 @@ def plan(ctx: PlanContext):
             continue  # a loose file in the root has no title to take
         by_dir[parts[0]].append(media)
 
+    split_into_seasons = split_seasons.resolve(
+        (name, len(files)) for name, files in by_dir.items()
+    )
+
     for dir_name in sorted(by_dir):
         files = sorted(by_dir[dir_name], key=lambda m: m.path.name)
+        season_ref = split_into_seasons.get(dir_name)
         title_year = parse.split_year(dir_name)
         match = franchise.resolve(title_year.base)
         clean = match.clean_title if match else title_year.base
@@ -158,12 +169,16 @@ def plan(ctx: PlanContext):
                 yield _item(media, layout)
 
         if numbered:
+            anime_title = (
+                parse.split_year(season_ref.anchor) if season_ref is not None else title_year
+            )
             yield from _anime_items(
                 numbered,
-                title_year,
+                anime_title,
                 map_entries,
                 emit_nfo=emit_nfo,
                 sorttitle=sorttitle,
+                season=None if season_ref is None else season_ref.season,
             )
 
         for media in movies:
@@ -179,27 +194,46 @@ def plan(ctx: PlanContext):
             yield _item(media, layout)
 
 
-def _anime_items(numbered, title_year, map_entries, *, emit_nfo: bool, sorttitle: bool):
-    """Absolute episodes of one folder, laid out in the anime library."""
+def _anime_items(
+    numbered,
+    title_year,
+    map_entries,
+    *,
+    emit_nfo: bool,
+    sorttitle: bool,
+    season: int | None = None,
+):
+    """Absolute episodes of one folder, laid out in the anime library.
+
+    ``season`` names the season of a folder the provider split off a multi-season
+    show; its episodes restart at 1, so no snapshot can place them, and the
+    season comes from the folder name instead. A show the snapshot knows keeps the
+    snapshot's answer, because there the numbering is global and the map is the
+    only thing that can split it.
+    """
     show_title = parse.clean_show_title(title_year.base)
     folder = naming.clone_folder(show_title, title_year.year)
     show = seasonmap.find(map_entries, show_title, title_year.year)
+    split = show is None and season is not None
     show_nfo = (
         naming.tvshow_spec(
             None,
-            display_order=None if show is not None else "absolute",
+            display_order=None if show is not None or split else "absolute",
             sorttitle=sorttitle,
-            empty=show is not None,
+            empty=show is not None or split,
         )
         if emit_nfo
         else None
     )
     for media, number in numbered:
-        season, episode = seasonmap.place(show, number)
+        if split and season is not None:
+            season_no, episode = season, number
+        else:
+            season_no, episode = seasonmap.place(show, number)
         layout = naming.episode_layout(
             "anime",
             folder,
-            season,
+            season_no,
             episode,
             media.path.suffix.lower(),
             None,
