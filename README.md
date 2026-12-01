@@ -232,6 +232,24 @@ schema rejects gaps, duplicates, season 0 and descending order. A show without
 an entry keeps the flat layout; `MF_ANIME_SINGLE_SEASON=true` forces the flat
 layout for every show.
 
+`plugins/anime_seasons.json` is a generated artifact — do not edit it by hand.
+`mediaforge anime-seasons` rebuilds it from the committed TMDB fixture
+(`tests/fixtures/tmdb_one_piece.json`: `tv/37854` plus one it-IT payload per
+season, trimmed to the season names and the absolute episode numbers); the
+output is byte-identical or the command says what changed. `anime-seasons
+--refresh` re-fetches the fixture from TMDB (needs `MF_TMDB_API_KEY` in `.env`,
+honours `MF_OFFLINE`, records today as `fetched`) and is the only path that
+touches the network. The tests pin the projection: the fixture's absolute
+numbers must tile exactly 1–1180 and sum to the show's `number_of_episodes`,
+the generator output must equal the committed bytes, and a live fetch must
+project to the same tuples (skipped without a key or with `MF_OFFLINE`).
+
+TMDB's 23-season split is fan-maintained, not arc-canonical: its own
+episode-groups (e.g. Wikipedia Seasons) count Drum 15, Alabasta 38 and Zou 36
+against 14, 39 and 55 here, and those groups are not the 23-season partition,
+so the layout never follows them. TVDB splits the same run differently again,
+and the other providers expose no season concept at all.
+
 A provider may also publish one **entry per season** instead of one global
 numbering: AnimeUnity splits `My Hero Academia` (2016) into `My Hero Academia 2`
 (2017), `… 3` (2018) and so on, each numbering its episodes from 1, so the tree

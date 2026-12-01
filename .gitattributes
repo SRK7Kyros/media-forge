@@ -1,0 +1,4 @@
+# Byte-compared artifacts: the generator test asserts exact bytes, so these
+# files keep LF in every working copy instead of following core.autocrlf.
+plugins/anime_seasons.json text eol=lf
+tests/fixtures/tmdb_one_piece.json text eol=lf

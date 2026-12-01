@@ -31,7 +31,7 @@ requires_symlinks = pytest.mark.skipif(
 def _clean_mf_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """No test may inherit MF_* from the developer's shell."""
     for key in list(os.environ):
-        if key.startswith("MF_"):
+        if key.startswith("MF_") and key != "MF_OFFLINE":  # the runner's offline switch survives
             monkeypatch.delenv(key, raising=False)
 
 

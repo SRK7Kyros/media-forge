@@ -6,12 +6,13 @@ from pathlib import Path, PurePath
 
 import pytest
 
+from mediaforge import anime_map
 from mediaforge.models import MediaFile
 from mediaforge.naming import seasons
 from mediaforge.plugin_api import PlanContext
 from mediaforge.plugin_loader import load_plugins
 
-from .conftest import PLUGIN_DIR
+from .conftest import PLUGIN_DIR, REPO
 
 MAP_FILE = PLUGIN_DIR / "anime_seasons.json"
 SHOW = Path("One Piece (ITA) (1999)")
@@ -237,3 +238,59 @@ def test_mf_season_map_points_the_plugin_at_another_file(tmp_path: Path) -> None
     assert flat[0].target.relative == PurePath("One Piece (1999)") / PurePath(
         "Season 01/One Piece (1999) - S01E700.mp4"
     )
+
+
+# The map below is generated: see "Anime season layout" in README.md.
+
+FIXTURE = anime_map.default_fixture_path(REPO)
+
+
+def _fixture() -> anime_map.Fixture:
+    return anime_map.load_fixture(FIXTURE)
+
+
+def test_the_fixture_tiles_1_to_1180_with_no_gap_or_reorder() -> None:
+    fixture = _fixture()
+    assert [snapshot.season for snapshot in fixture.seasons] == list(range(1, 24))
+    assert anime_map.absolute_numbers(fixture) == list(range(1, 1181))
+    assert (
+        sum(len(snapshot.episodes) for snapshot in fixture.seasons)
+        == 1180
+        == fixture.number_of_episodes
+    )
+    for snapshot in fixture.seasons:
+        assert len(snapshot.episodes) == fixture.tmdb_counts[snapshot.season]
+
+
+def test_the_generator_matches_the_committed_map_byte_for_byte() -> None:
+    assert anime_map.render(anime_map.build_document(_fixture())) == MAP_FILE.read_bytes()
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        {"show": {}, "seasons": []},
+        {"show": {"first_air_date": "1999-10-20"}, "seasons": []},
+        {
+            "show": {"first_air_date": "1999-10-20"},
+            "seasons": [{"season_number": 0, "episode_numbers": [1]}],
+        },
+        {
+            "show": {"first_air_date": "1999-10-20"},
+            "seasons": [{"season_number": 1, "episode_numbers": ["1"]}],
+        },
+    ],
+)
+def test_a_broken_fixture_is_refused(document: object) -> None:
+    with pytest.raises(anime_map.FixtureError):
+        anime_map.parse_fixture(document)
+
+
+def test_a_live_fetch_projects_to_the_fixture_tuples() -> None:
+    key = anime_map.tmdb_api_key(REPO)
+    if not key:
+        pytest.skip("MF_TMDB_API_KEY is absent")
+    if anime_map.is_offline(REPO):
+        pytest.skip("MF_OFFLINE is set")
+    live = anime_map.parse_fixture(anime_map.fetch_fixture(key, fetched="live"))
+    assert anime_map.fixture_tuples(live) == anime_map.fixture_tuples(_fixture())

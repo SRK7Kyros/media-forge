@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "Season layout snapshots for absolute-numbered anime. Seasons are cumulative [season, episode_count] in ascending order, specials (season 0) excluded, so absolute 700 falls in the season that owns 693-748. Each season may carry the provider's season title as a third element; without one the overview falls back to 'Stagione N'. Titles are TMDB it-IT as of 2026-12-01 (S23 has none, so it stores the fallback verbatim). TMDB's prose overviews contradict its own counts on S3/S13/S14/S15, so season.nfo states the range derived from these counts.",
+  "note": "Generated from tests/fixtures/tmdb_one_piece.json by `mediaforge anime-seasons`; do not edit by hand. Seasons are cumulative [season, episode_count] in ascending order, specials (season 0) excluded, so absolute 700 falls in the season that owns 693-748. Each season may carry the provider's season title as a third element; without one the overview falls back to 'Stagione N'. Titles are the TMDB it-IT season names verbatim as of the fetched date. TMDB's prose overviews contradict its own counts on S3/S13/S14/S15, so season.nfo states the range derived from these counts. The 23-season split is fan-maintained, not arc-canonical (TMDB's own Wikipedia Seasons group counts Drum 15, Alabasta 38 and Zou 36 against 14, 39 and 55 here).",
   "shows": [
     {
       "title": "One Piece",

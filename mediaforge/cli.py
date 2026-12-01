@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__, fsutil
+from .anime_map import FixtureError
 from .config import LIBRARIES, ConfigError, Settings, load_settings, validate
 from .daemon import Daemon, SubprocessRunner
 from .exitcodes import EXIT_CONFIG, EXIT_LOCKED, EXIT_OK, EXIT_PROBLEMS, EXIT_UNREACHABLE
@@ -660,6 +661,94 @@ def _map_libraries(settings: Settings, libraries: list) -> dict[str, str]:
     return mapping
 
 
+def _cmd_anime_seasons(args: argparse.Namespace) -> int:
+    """Regenerate the season map from the committed TMDB fixture.
+
+    Offline by default: the fixture is the input, the map is the output, and
+    the network is never touched. ``--refresh`` re-fetches the fixture from
+    TMDB first, which is the only path that needs ``MF_TMDB_API_KEY``.
+    """
+    from . import anime_map
+
+    settings = _load(args)
+    repo = settings.repo_root
+    fixture_path = (
+        Path(args.fixture) if args.fixture else anime_map.default_fixture_path(repo)
+    )
+    map_path = Path(args.map) if args.map else anime_map.default_map_path(repo)
+
+    if args.refresh:
+        if anime_map.is_offline(repo):
+            print("MF_OFFLINE is set: refusing to fetch", file=sys.stderr)
+            return EXIT_CONFIG
+        if args.date is not None:
+            try:
+                datetime.strptime(args.date, "%Y-%m-%d")
+            except ValueError:
+                print(f"bad --date {args.date!r}: want YYYY-MM-DD", file=sys.stderr)
+                return EXIT_CONFIG
+        api_key = anime_map.tmdb_api_key(repo)
+        if not api_key:
+            print(
+                "MF_TMDB_API_KEY is empty: create a TMDB API key "
+                "(https://www.themoviedb.org/settings/api) and put it in .env",
+                file=sys.stderr,
+            )
+            return EXIT_CONFIG
+        fetched = args.date or datetime.now().date().isoformat()
+        try:
+            document = anime_map.fetch_fixture(api_key, fetched=fetched)
+        except anime_map.FixtureError as exc:
+            print(f"tmdb: {exc}", file=sys.stderr)
+            return EXIT_UNREACHABLE
+        fixture_changed = anime_map.write_if_changed(
+            fixture_path, anime_map.render_fixture(document)
+        )
+    else:
+        if args.date is not None:
+            print("--date needs --refresh", file=sys.stderr)
+            return EXIT_CONFIG
+        fetched = None
+        fixture_changed = False
+
+    try:
+        fixture = anime_map.load_fixture(fixture_path)
+    except FixtureError as exc:
+        print(f"fixture: {exc}", file=sys.stderr)
+        return EXIT_PROBLEMS
+    if fetched is not None and fixture.fetched != fetched:
+        print(
+            f"fixture: fetched date {fixture.fetched} != {fetched}",
+            file=sys.stderr,
+        )
+        return EXIT_PROBLEMS
+
+    rendered = anime_map.render(anime_map.build_document(fixture))
+    map_changed = anime_map.write_if_changed(map_path, rendered)
+
+    episodes = sum(len(snapshot.episodes) for snapshot in fixture.seasons)
+    lines = [
+        f"fixture    {fixture_path}  {len(fixture.seasons)} seasons, "
+        f"{episodes} episodes, fetched {fixture.fetched}"
+        + ("  (refreshed)" if fetched is not None else "")
+        + ("  (changed)" if fixture_changed else ""),
+        f"map        {map_path}"
+        + ("  (rewrote)" if map_changed else "  (already current)"),
+    ]
+    payload = {
+        "fixture": str(fixture_path),
+        "map": str(map_path),
+        "seasons": len(fixture.seasons),
+        "episodes": episodes,
+        "fetched": fixture.fetched,
+        "refreshed": fetched is not None,
+        "fixture_changed": fixture_changed,
+        "map_changed": map_changed,
+    }
+    _emit(args, payload, lines)
+    return EXIT_OK
+
+
 # ── parser ───────────────────────────────────────────────────────────────────
 
 
@@ -754,6 +843,25 @@ def build_parser() -> argparse.ArgumentParser:
     jellyfin = sub.add_parser("jellyfin-check", help="print the .env library ids")
     common(jellyfin, sources=False)
     jellyfin.set_defaults(func=_cmd_jellyfin_check)
+
+    seasons = sub.add_parser(
+        "anime-seasons",
+        help="regenerate plugins/anime_seasons.json from the TMDB fixture",
+    )
+    common(seasons, sources=False)
+    seasons.add_argument(
+        "--refresh",
+        action="store_true",
+        help="re-fetch the fixture from TMDB first (needs MF_TMDB_API_KEY)",
+    )
+    seasons.add_argument(
+        "--date",
+        default=None,
+        help="fetched date for a refresh (default: today); YYYY-MM-DD",
+    )
+    seasons.add_argument("--fixture", default=None, help="fixture path to read/write")
+    seasons.add_argument("--map", default=None, help="map path to write")
+    seasons.set_defaults(func=_cmd_anime_seasons)
 
     return parser
 
