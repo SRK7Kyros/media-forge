@@ -14,7 +14,12 @@ from xml.sax.saxutils import escape
 from . import fsutil
 from .models import NfoSpec
 
-ROOT_ELEMENTS = {"movie": "movie", "episode": "episodedetails", "tvshow": "tvshow"}
+ROOT_ELEMENTS = {
+    "movie": "movie",
+    "episode": "episodedetails",
+    "tvshow": "tvshow",
+    "season": "season",
+}
 
 
 def render(spec: NfoSpec) -> bytes:

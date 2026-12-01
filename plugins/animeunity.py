@@ -20,7 +20,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from mediaforge import naming
-from mediaforge.models import PlannedItem
+from mediaforge.models import NfoSpec, PlannedItem
 from mediaforge.naming import parse, split_seasons
 from mediaforge.naming import seasons as seasonmap
 from mediaforge.plugin_api import DetectContext, Detected, PlanContext, read_bool
@@ -114,6 +114,33 @@ def _place(
     return seasonmap.place(show, number)
 
 
+def _season_nfos(
+    show: seasonmap.ShowSeasons | None,
+    placed: list[tuple[tuple[int, int], int]],
+    *,
+    fallback_season: int,
+) -> dict[int, NfoSpec]:
+    """One ``season.nfo`` spec per season present in this folder's episodes.
+
+    A mapped show states its snapshot range (the counts, never TMDB's prose);
+    a flat or provider-split season states the smallest to largest number on
+    disk. Every episode of the same season shares the identical spec, so the
+    planner writes the file once.
+    """
+    specs: dict[int, NfoSpec] = {}
+    if show is not None:
+        for season in sorted({season for (season, _), _ in placed}):
+            overview = seasonmap.season_overview(show, season)
+            if overview is not None:
+                specs[season] = naming.season_spec(season, overview)
+    else:
+        numbers = [number for _, number in placed]
+        overview = seasonmap.observed_overview(fallback_season, numbers)
+        if overview is not None:
+            specs[fallback_season] = naming.season_spec(fallback_season, overview)
+    return specs
+
+
 def plan(ctx: PlanContext):
     sorttitle = read_bool(ctx.options, "MF_NFO_SORTTITLE", True)
     emit_nfo = read_bool(ctx.options, "MF_NFO_ENABLED", True)
@@ -168,6 +195,7 @@ def plan(ctx: PlanContext):
                 sorttitle=sorttitle,
                 empty=show is not None or split,
             )
+        placed: list[tuple[tuple[int, int], int, object]] = []
         for media in files:
             number = parse.parse_absolute_episode(media.path.name, title_year.base)
             if number is None:
@@ -175,6 +203,16 @@ def plan(ctx: PlanContext):
             season, episode = _place(
                 show, number, None if season_ref is None else season_ref.season
             )
+            placed.append(((season, episode), number, media))
+        if not placed:
+            continue
+        fallback = season_ref.season if season_ref is not None and show is None else 1
+        season_specs = (
+            _season_nfos(show, [entry[:2] for entry in placed], fallback_season=fallback)
+            if emit_nfo
+            else {}
+        )
+        for (season, episode), _number, media in placed:
             layout = naming.episode_layout(
                 "anime",
                 folder,
@@ -183,6 +221,7 @@ def plan(ctx: PlanContext):
                 media.path.suffix.lower(),
                 None,
                 show_nfo=show_nfo,
+                season_nfo=season_specs.get(season),
                 emit_episode_nfo=emit_nfo,
                 sorttitle=sorttitle,
             )

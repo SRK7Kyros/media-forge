@@ -27,7 +27,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from mediaforge import naming
-from mediaforge.models import PlannedItem
+from mediaforge.models import NfoSpec, PlannedItem
 from mediaforge.naming import franchise, parse, split_seasons
 from mediaforge.naming import seasons as seasonmap
 from mediaforge.plugin_api import DetectContext, Detected, PlanContext, read_bool
@@ -225,11 +225,30 @@ def _anime_items(
         if emit_nfo
         else None
     )
+    placed: list[tuple[tuple[int, int], int, object]] = []
     for media, number in numbered:
         if split and season is not None:
             season_no, episode = season, number
         else:
             season_no, episode = seasonmap.place(show, number)
+        placed.append(((season_no, episode), number, media))
+    specs: dict[int, NfoSpec] = {}
+    if emit_nfo and show is not None:
+        for season_no in sorted({season for (season, _), _, _ in placed}):
+            overview = seasonmap.season_overview(show, season_no)
+            if overview is not None:
+                specs[season_no] = naming.season_spec(season_no, overview)
+    elif show is None and emit_nfo:
+        fallback = season if split and season is not None else 1
+        overview = seasonmap.observed_overview(fallback, [number for _, number in numbered])
+        specs = (
+            {fallback: naming.season_spec(fallback, overview)}
+            if overview is not None
+            else {}
+        )
+    else:
+        specs = {}
+    for (season_no, episode), _number, media in placed:
         layout = naming.episode_layout(
             "anime",
             folder,
@@ -238,6 +257,7 @@ def _anime_items(
             media.path.suffix.lower(),
             None,
             show_nfo=show_nfo,
+            season_nfo=specs.get(season_no),
             emit_episode_nfo=emit_nfo,
             sorttitle=sorttitle,
         )

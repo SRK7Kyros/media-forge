@@ -28,7 +28,7 @@ KIND_ORDER = {
     "FILE_PRUNE": 4,
     "DIR_PRUNE": 5,
 }
-FOLDER_NFOS = ("movie.nfo", "tvshow.nfo")
+FOLDER_NFOS = ("movie.nfo", "tvshow.nfo", "season.nfo")
 
 
 @dataclass(slots=True)
@@ -339,11 +339,13 @@ class Planner:
         library: str,
         ops: list[Op],
     ) -> None:
-        """``tvshow.nfo``/``movie.nfo`` sit on the *title* folder, not the season.
+        """``tvshow.nfo``/``movie.nfo`` sit on the *title* folder, ``season.nfo``
+        on the *season* folder.
 
         A pruned season must therefore look at every ancestor up to the library
         root, and stop as soon as an ancestor still holds a planned target (a
-        season that keeps episodes keeps its show NFO).
+        season that keeps episodes keeps its season NFO; a title that keeps a
+        season keeps its show NFO).
         """
         library_root = fsutil.normalise(self.library_root(library))
         clone_root = fsutil.normalise(self.settings.clone_root)

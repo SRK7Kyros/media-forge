@@ -38,7 +38,7 @@ from .models import Op
 from .reconciler import prune_empty_library_dirs
 from .state import LinkRecord, SqliteStateStore
 
-FOLDER_NFOS = ("movie.nfo", "tvshow.nfo")
+FOLDER_NFOS = ("movie.nfo", "tvshow.nfo", "season.nfo")
 
 
 @dataclass(slots=True)
@@ -228,12 +228,13 @@ class LivenessSweeper:
         result.libraries.add(library)
 
     def _prune_folder_nfos(self, libraries: set[str]) -> None:
-        """Remove ``movie.nfo``/``tvshow.nfo`` from a title folder that emptied out.
+        """Remove folder NFOs from a title folder that emptied out.
 
         An episode row owns the episode NFO, never the folder NFO, so the last
         episode of a deleted series leaves its ``tvshow.nfo`` behind and Jellyfin
         keeps advertising a show with no files. Only folders with no media of
-        their own and no surviving child are touched.
+        their own and no surviving child are touched; a season folder left with
+        nothing but its ``season.nfo`` loses that file the same way.
         """
         if not libraries:
             return

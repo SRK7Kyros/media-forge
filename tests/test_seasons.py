@@ -196,12 +196,16 @@ def test_the_plugin_drops_the_absolute_display_order_only_for_mapped_shows() -> 
     mapped = _plan({})[0]
     assert {path.name for path, _ in mapped.nfos} == {
         "One Piece (1999) - S17E700.nfo",
+        "season.nfo",
         "tvshow.nfo",
     }
-    assert "displayorder" not in dict(mapped.nfos[1][1].elements)
+    assert "displayorder" not in dict(mapped.nfos[2][1].elements)
 
     flat = _plan({"MF_ANIME_SINGLE_SEASON": "true"})[0]
-    assert dict(flat.nfos[1][1].elements)["displayorder"] == "absolute"
+    flat_specs = {path.name: spec for path, spec in flat.nfos}
+    assert flat_specs["One Piece (1999) - S01E700.nfo"] is not None
+    assert flat_specs["season.nfo"] is not None
+    assert dict(flat_specs["tvshow.nfo"].elements)["displayorder"] == "absolute"
 
 
 def test_a_mapped_show_keeps_its_tvshow_nfo_when_sorttitle_is_off() -> None:

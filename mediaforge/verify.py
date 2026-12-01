@@ -23,7 +23,7 @@ from .state import LinkRecord, SqliteStateStore
 
 logger = logging.getLogger("mediaforge.verify")
 
-FOLDER_NFOS = frozenset({"movie.nfo", "tvshow.nfo"})
+FOLDER_NFOS = frozenset({"movie.nfo", "tvshow.nfo", "season.nfo"})
 
 
 @dataclass(slots=True)
@@ -152,7 +152,7 @@ class Verifier:
                 if key in tracked:
                     continue
                 if name.lower() in FOLDER_NFOS and dir_key in tracked_dirs:
-                    continue  # movie.nfo / tvshow.nfo belongs to the folder, not a row
+                    continue  # a folder NFO belongs to the folder, not a row
                 if suffix == ".nfo" and full.stem.lower() in sibling_stems:
                     continue  # the episode NFO next to a tracked episode
                 orphans.append(key)

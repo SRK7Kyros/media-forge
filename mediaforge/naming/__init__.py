@@ -52,6 +52,24 @@ def episode_spec(season: int, episode: int) -> NfoSpec:
     )
 
 
+def season_spec(season: int, overview: str) -> NfoSpec:
+    """A season folder's ``season.nfo``: its number plus the true episode range.
+
+    The text goes in both ``plot`` and ``overview``: Jellyfin's NFO parser only
+    reads ``plot`` (``BaseNfoParser`` has no ``overview`` case and its saver
+    writes ``plot``), so an ``overview``-only file is silently ignored and the
+    provider prose wins.
+    """
+    return NfoSpec(
+        kind="season",
+        elements=(
+            ("seasonnumber", str(season)),
+            ("plot", overview),
+            ("overview", overview),
+        ),
+    )
+
+
 def tvshow_spec(
     match: FranchiseMatch | None,
     *,
@@ -106,10 +124,16 @@ def episode_layout(
     match: FranchiseMatch | None,
     *,
     show_nfo: NfoSpec | None = None,
+    season_nfo: NfoSpec | None = None,
     emit_episode_nfo: bool = False,
     sorttitle: bool = True,
 ) -> Layout:
-    """``Shows\\The Flash (2014)\\Season 01\\The Flash (2014) - S01E01.mkv``."""
+    """``Shows\\The Flash (2014)\\Season 01\\The Flash (2014) - S01E01.mkv``.
+
+    An absolute-numbered anime episode also carries its season folder's
+    ``season.nfo`` (the season's true episode range), which lands in the clone
+    tree beside ``tvshow.nfo``.
+    """
     component = sanitize.sanitize_component(folder)
     season_dir = f"Season {season:02d}"
     filename = f"{component} - S{season:02d}E{episode:02d}{ext}"
@@ -119,6 +143,8 @@ def episode_layout(
         nfos.append(
             (PurePath(component, season_dir, nfo_name), episode_spec(season, episode))
         )
+    if season_nfo is not None:
+        nfos.append((PurePath(component, season_dir, "season.nfo"), season_nfo))
     if show_nfo is not None:
         nfos.append((PurePath(component, "tvshow.nfo"), show_nfo))
     return Layout(
@@ -139,6 +165,7 @@ __all__ = [
     "movie_layout",
     "parse",
     "sanitize",
+    "season_spec",
     "seasons",
     "tvshow_spec",
 ]

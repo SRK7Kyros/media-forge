@@ -5,12 +5,19 @@ a rerun has to be deterministic, so a mapped show is a snapshot in
 ``plugins/anime_seasons.json`` that records the provider id and the date it was
 taken. A show without an entry keeps the single-season layout.
 
-An entry stores only ``(season, episode_count)`` because the seasons of a
+An entry stores ``(season, episode_count)`` because the seasons of a
 long-running show partition the absolute numbering: One Piece's seasons 1-16 hold
 692 episodes, so absolute 700 belongs to season 17. Whether the file name keeps
 the absolute number or restarts at 1 inside the season is the entry's ``mode``,
 because providers disagree: TMDB numbers One Piece 693-748 inside season 17, but
 numbers a show built out of separate series 1-47 inside each season.
+
+An entry may also store the provider's season title as a third element,
+``(season, episode_count, title)``. The pipeline renders it into the season's
+``season.nfo`` together with the true episode range derived from the counts —
+TMDB's own prose overviews state arc ranges that contradict its counts, so the
+range always comes from the numbers, never from the prose. An entry without a
+title falls back to ``Stagione N``.
 """
 
 from __future__ import annotations
@@ -36,6 +43,7 @@ class SeasonMapError(ValueError):
 class SeasonSpan:
     season: int
     count: int
+    title: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +59,30 @@ class ShowSeasons:
     def episode_count(self) -> int:
         """Last absolute episode number the map covers."""
         return sum(span.count for span in self.seasons)
+
+    def span(self, season: int) -> SeasonSpan | None:
+        """The map entry for one season, or ``None`` when it is not mapped."""
+        for entry in self.seasons:
+            if entry.season == season:
+                return entry
+        return None
+
+    def season_range(self, season: int) -> tuple[int, int, int] | None:
+        """``(first, last, count)`` absolute numbers owned by one season."""
+        first = 1
+        for entry in self.seasons:
+            last = first + entry.count - 1
+            if entry.season == season:
+                return first, last, entry.count
+            first = last + 1
+        return None
+
+    def season_title(self, season: int) -> str | None:
+        """The stored provider title, or ``None`` when the entry has none."""
+        entry = self.span(season)
+        if entry is None or entry.title is None or not entry.title.strip():
+            return None
+        return entry.title.strip()
 
     def resolve(self, absolute: int) -> tuple[int, int] | None:
         """``700`` → ``(17, 700)``; ``None`` when no season claims that number."""
@@ -110,9 +142,18 @@ def _spans(raw: object, where: str) -> tuple[SeasonSpan, ...]:
     seen: set[int] = set()
     for position, pair in enumerate(raw):
         spot = f"{where}: seasons[{position}]"
-        if not isinstance(pair, list) or len(pair) != 2 or not all(_int(v) for v in pair):
+        if (
+            not isinstance(pair, list)
+            or len(pair) not in (2, 3)
+            or not all(_int(v) for v in pair[:2])
+        ):
             raise SeasonMapError(f"{spot} must be [season, episode_count] integers")
-        season, count = pair
+        season, count = pair[0], pair[1]
+        title: str | None = None
+        if len(pair) == 3:
+            if not isinstance(pair[2], str):
+                raise SeasonMapError(f"{spot}: the season title must be a string")
+            title = pair[2].strip() or None
         if season < 1:
             raise SeasonMapError(f"{spot}: season {season} < 1; specials are never mapped")
         if count < 1:
@@ -123,7 +164,7 @@ def _spans(raw: object, where: str) -> tuple[SeasonSpan, ...]:
             fallback = spans[-1].season
             raise SeasonMapError(f"{spot}: seasons must ascend; {season} follows {fallback}")
         seen.add(season)
-        spans.append(SeasonSpan(season=season, count=count))
+        spans.append(SeasonSpan(season=season, count=count, title=title))
     return tuple(spans)
 
 
@@ -146,6 +187,40 @@ def place(show: ShowSeasons | None, absolute: int) -> tuple[int, int]:
         show.episode_count,
     )
     return 1, absolute
+
+
+def overview_text(season: int, title: str | None, first: int, last: int, count: int) -> str:
+    """One season's ``season.nfo`` overview: provider title plus true range.
+
+    The range always comes from the episode counts, because TMDB's prose
+    overviews state arc ranges that contradict its own counts (One Piece S3
+    prose says 78-92 for 14 episodes, which is 78-91). A season without a
+    stored title falls back to ``Stagione N``.
+    """
+    name = title.strip() if title and title.strip() else f"Stagione {season}"
+    episodes = "1 episodio" if count == 1 else f"{count} episodi"
+    return f"{name}. Episodi dal {first} al {last} ({episodes})."
+
+
+def season_overview(show: ShowSeasons, season: int) -> str | None:
+    """The overview for a mapped season, or ``None`` when it is not mapped."""
+    span_range = show.season_range(season)
+    if span_range is None:
+        return None
+    first, last, count = span_range
+    return overview_text(season, show.season_title(season), first, last, count)
+
+
+def observed_overview(season: int, numbers: tuple[int, ...] | list[int]) -> str | None:
+    """The overview for a season the map does not know, from files on disk.
+
+    A flat or provider-split season has no snapshot, so its range is the
+    smallest to the largest absolute number actually present.
+    """
+    ordered = sorted(numbers)
+    if not ordered:
+        return None
+    return overview_text(season, None, ordered[0], ordered[-1], len(ordered))
 
 
 def find(
@@ -188,6 +263,9 @@ __all__ = [
     "ShowSeasons",
     "find",
     "load",
+    "observed_overview",
+    "overview_text",
     "parse",
     "place",
+    "season_overview",
 ]

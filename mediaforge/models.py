@@ -67,7 +67,7 @@ class TargetPath:
 
 @dataclass(frozen=True, slots=True)
 class NfoSpec:
-    kind: Literal["movie", "episode", "tvshow"]
+    kind: Literal["movie", "episode", "tvshow", "season"]
     elements: tuple[tuple[str, str], ...]
 
 
@@ -75,9 +75,10 @@ class NfoSpec:
 class PlannedItem:
     """One source file's destination, plus every NFO it implies.
 
-    ``nfos`` is a tuple because a single episode can justify two files: its own
-    ``.nfo`` and the show-level ``tvshow.nfo``. Paths are relative to the
-    library root, so the plan stays independent of the clone root.
+    ``nfos`` is a tuple because a single episode can justify three files: its
+    own ``.nfo``, its season folder's ``season.nfo`` and the show-level
+    ``tvshow.nfo``. Paths are relative to the library root, so the plan stays
+    independent of the clone root.
     """
 
     source: MediaFile

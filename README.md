@@ -214,14 +214,16 @@ same rules. A show listed in
 
 ```json
 { "title": "One Piece", "year": 1999, "mode": "absolute",
-  "seasons": [[1, 61], [2, 16], …] }
+  "seasons": [[1, 61, "Saga del Mare Orientale"], [2, 16, "…"], …] }
 ```
 
 `seasons` is `[season, episode_count]` in ascending order, specials excluded, and
 the counts are cumulative, so absolute 700 falls in the season that owns
 693–748. `mode: absolute` keeps the provider's global episode number in the file
 name (`S17E700`, which is how TMDB numbers One Piece inside season 17);
-`mode: per_season` restarts at 1 (`S02E16`).
+`mode: per_season` restarts at 1 (`S02E16`). An optional third element stores
+the provider's season title (TMDB it-IT); without one the overview falls back
+to `Stagione N`. The schema still accepts a title-less `[season, count]` pair.
 
 The map is a **snapshot of a metadata provider**, not a live lookup: the pipeline
 never reaches the network and a rerun must be deterministic. Add a show by
@@ -249,6 +251,17 @@ Mapped shows write a `tvshow.nfo` that **asserts no display order** (Jellyfin's
 default is TMDB's own seasons). That empty file matters: it displaces the
 `absolute` an earlier run wrote, and a leftover `tvshow.nfo` is never pruned
 while its folder still holds links.
+
+Every season folder of an absolute-numbered anime also gets a `season.nfo`
+(root `<season>`, the season number plus a `<plot>`/`<overview>` pair stating
+that season's *true* episode range from the snapshot counts, e.g. S3 `78–91`).
+Both tags carry the same text because Jellyfin's NFO parser only reads `plot`:
+an `overview`-only file is silently ignored and the provider prose wins. The range comes
+from the counts on purpose: TMDB's prose overviews contradict its own counts on
+One Piece S3/S13/S14/S15 (S3 prose says 78–92 for 14 episodes), and S3's prose
+overlaps S4's (episode 92 is claimed twice), so no partition could satisfy the
+prose. `season.nfo` is a first-class folder NFO: the prune path, liveness and
+`verify` treat it like `tvshow.nfo`/`movie.nfo`.
 
 Jellyfin keeps the display order **per series, not per folder**, so a series
 first scanned under the flat layout — which is every show that has just gained
