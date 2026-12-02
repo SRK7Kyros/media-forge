@@ -268,3 +268,42 @@ def test_the_tree_pass_can_be_turned_off(pipeline, library: Fixture) -> None:
         clock.advance(600.0)
 
     assert fsutil.exists(target)
+
+
+def test_a_row_naming_a_path_outside_the_clone_root_is_refused(
+    pipeline, library: Fixture, tmp_path: Path
+) -> None:
+    """Provenance is "this tool made the entry", and it never wrote this one.
+
+    A restored database, a clone root that moved or a hand-edited row can name
+    anything at all; the recorded inode would even make the ownership test pass
+    for a real file elsewhere. Nothing outside the tree this tool writes may be
+    unlinked, however convincing the row looks.
+    """
+    pipe, store = pipeline
+    pipe.sync(trigger="first")
+    source = library.source("shows") / SHOWS_MCU
+    row = store.get_link(fsutil.normalise(source))
+    assert row is not None
+    clone_target = Path(row.target_path)
+
+    outside = tmp_path / "elsewhere" / "not-ours.mkv"
+    outside.parent.mkdir(parents=True)
+    outside.write_bytes(b"a file this tool never wrote")
+    store.put_pending(
+        replace(
+            row,
+            target_path=str(outside),
+            target_ino=fsutil.inode_of(outside)[1],
+            nfo_path=None,
+            status="done",
+        )
+    )
+    clone_target.unlink()
+    source.unlink()
+
+    result = _sweeper(library, store, Clock()).sweep(grace_s=0.0)
+
+    assert outside.is_file(), "liveness must not delete anything outside the clone root"
+    assert result.pruned == []
+    assert any("outside the clone root" in error for error in result.errors)

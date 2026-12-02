@@ -32,6 +32,7 @@ the source in place. **Never call, restore or re-implement that tool.**
 | `mediaforge/watcher.py` | the arm/settle/min-gap gate: an event or a signature arms a root |
 | `mediaforge/daemon.py` | the loop: decides *when*, spawns `mediaforge sync`/`sweep` children |
 | `mediaforge/liveness.py` | prunes entries whose source is gone, on its own clock |
+| `mediaforge/jellyfin_audit.py` | Jellyfin's location list vs the clone root, and paths that no longer resolve |
 | `mediaforge/state.py` | SQLite: provenance, NFO hashes, run journal, lock |
 | `mediaforge/naming/seasons.py` | absolute episode numbers → a provider's season layout |
 | `plugins/*.py` | one module per source shape (`detect` + `plan`) |
@@ -61,7 +62,7 @@ the source in place. **Never call, restore or re-implement that tool.**
   season (`My Hero Academia`, `My Hero Academia 2`, …) folds those siblings onto
   one folder as seasons 1-N (`mediaforge/naming/split_seasons.py`; the rule and
   its catalogue measurement are in `README.md`, *Anime season layout*).
-  `D:\Shows\animeunity` was removed on
+  The old `animeunity` root at `D:\Shows` was removed on
   2026-11-28; the `animeunity` plugin stays for a tree of that shape. Clone root:
   `D:\Media\Jellyfin`.
 - State/logs: `C:\ProgramData\media-forge`. Scheduled task name: `MediaForge`
@@ -190,6 +191,26 @@ the source in place. **Never call, restore or re-implement that tool.**
   only when something is pending) - otherwise the safety net could never prune a
   source whose delete event was missed, which is the one case it exists for. An
   overflowed queue waits the same window before sweeping.
+- **`MF_CLONE_ROOT` is not proof that a library holds only the clone tree.** Jellyfin's
+  `/Library/VirtualFolders` carries a `Locations` list per library, and a second entry
+  is a tree this tool never writes and never prunes: on 2026-12-02 the Shows library
+  also named a `raiplay` folder under `D:\Shows`, deleted on 11-28, and nine items
+  (six episodes, a season, a series and the folder) survived the completed full scan
+  of 12-01 because Jellyfin
+  skips a location whose path does not exist ("Skipping realtime monitor ... because
+  the path does not exist") and 12.4's item DTO carries no missing flag. The location
+  was removed by hand that evening - no code path here creates or removes one, which
+  is exactly why the check has to read the list rather than assume it. `jellyfin-check`
+  now carries the list through (`LibraryRef.locations`) and exits 1 for any location
+  that is not `<clone root>/<library dir>`, then walks each managed library's items and
+  reports the paths that no longer resolve (`mediaforge/jellyfin_audit.py`;
+  `--no-ghosts` skips the walk, and the ghost list is an observation outside the exit
+  code so skipping it can never turn a red check green). Both passes read only -
+  nothing is deleted and no scan or refresh is triggered, because cleaning a library
+  is a human's decision. For the same reason `liveness.py` refuses to unlink anything
+  outside the clone root: its
+  provenance claim is "this tool made the entry", which a row naming a path elsewhere
+  cannot support (measured: without the guard the sweep deletes a real file there).
 - **Never pipe a native child's stderr into a pipeline with
   `$ErrorActionPreference='Stop'`.** `& python ... 2>&1 | ForEach-Object` turns
   each stderr line into an ErrorRecord, the first throws, the pipe closes and the
@@ -215,7 +236,7 @@ the source in place. **Never call, restore or re-implement that tool.**
   value with a space truncates at it. `Install-JellyfinService.ps1` passes only
   space-free paths and relies on `AppDirectory` for the rest.
 - Elevated work goes through the `MediaForgeAdmin` scheduled task (RunLevel Highest,
-  S4U): drop a script at `C:\ProgramData\media-forge\admin\job.ps1` and
+  S4U): drop a `job.ps1` into `C:\ProgramData\media-forge\admin` and
   `Start-ScheduledTask -TaskName MediaForgeAdmin`; output lands in `admin\job.log`,
   and the job file is deleted before it runs to completion, so it cannot re-run.
   That task is a standing privilege boundary — remove it with

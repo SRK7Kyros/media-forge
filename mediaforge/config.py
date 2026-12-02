@@ -76,6 +76,10 @@ class Settings:
     jellyfin_lib_ids: dict[str, str]
     raw: dict[str, str]
 
+    def library_path(self, library: str) -> Path:
+        """The clone folder for one library: the only tree this tool writes."""
+        return self.clone_root / self.library_dirs[library]
+
 
 def project_root() -> Path:
     """The directory a ``.env`` is read from: ``MF_ROOT``, else the nearest parent

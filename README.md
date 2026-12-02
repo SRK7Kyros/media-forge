@@ -94,10 +94,29 @@ nothing says `unchanged` and touches neither the disk nor the database.
 | `mediaforge daemon` | run sync/sweep on a clock, from filesystem events (`watch` is the old name) |
 | `mediaforge status` | state, libraries, last run |
 | `mediaforge verify` | prove the clone tree matches the database |
-| `mediaforge jellyfin-check` | read Jellyfin's library ids into `.env` |
+| `mediaforge jellyfin-check` | print Jellyfin's library ids, every location of each, and any listed path that no longer resolves |
 
 Exit codes: `0` ok, `1` problems (see the reported rows), `2` config, `3`
 Jellyfin unreachable, `4` another instance holds the lock.
+
+### What `jellyfin-check` proves
+
+The one-way sync holds only while Jellyfin's own location list names the clone
+folder alone: media-forge writes `<clone root>/<library>/` and nothing else, so a
+library with a second location holds items it will never maintain or prune and
+the command exits `1`. Measured 2026-12-02: the Shows library also named a
+`raiplay` folder under `D:\Shows`, deleted on 11-28, and nine items (six
+episodes, one season, a series, the folder) survived the completed full scan of
+12-01 because Jellyfin skips a location whose path does not exist. That location
+was removed by hand later the same evening; nothing in this tool edits one.
+
+The same command walks each managed library's items and lists the ones whose
+`Path` no longer resolves - a dangling link, a foreign location and a tree
+deleted without a rescan are indistinguishable from here, and 12.4's item DTO
+carries no missing flag. `--no-ghosts` skips that walk, `--limit` caps the rows
+printed; the list is an observation and does not change the exit code, so
+skipping it can never turn a failing check into a passing one. Both passes are
+report-only: they never delete anything and never ask Jellyfin to scan or refresh.
 
 ## Configuration
 

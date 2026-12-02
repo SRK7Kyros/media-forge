@@ -2,6 +2,9 @@
 
 An empty API key disables the whole subsystem: the clone tree must stay fully
 usable with Jellyfin stopped, uninstalled or unconfigured.
+
+The two payload parsers are module-level and take bytes, so the whole reading
+side is testable from a captured response with no server and no library.
 """
 
 from __future__ import annotations
@@ -21,6 +24,77 @@ class LibraryRef:
     name: str
     item_id: str
     collection_type: str
+    #: The folders Jellyfin itself says this library is; a second one is a tree
+    #: this tool never writes, whatever the clone tree says.
+    locations: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ItemRef:
+    item_id: str
+    name: str
+    kind: str
+    path: str
+
+
+def normalise_location(path: str) -> str:
+    """One spelling per library location: backslashes, no trailing separator.
+
+    Deliberately *not* :func:`mediaforge.fsutil.normalise`: that calls
+    ``os.path.abspath``, which rewrites a Windows path into something else when
+    read on a POSIX host (and a test must be able to assert on the string
+    Jellyfin sent). Case is kept for display; :func:`location_key` folds it.
+    """
+    return str(path).strip().replace("/", "\\").rstrip("\\")
+
+
+def location_key(path: str) -> str:
+    """The comparison form of a location: case-insensitive, separator-neutral."""
+    return normalise_location(path).lower()
+
+
+def parse_virtual_folders(payload: bytes | str) -> list[LibraryRef]:
+    """``/Library/VirtualFolders`` -> one ref per library, locations normalised."""
+    entries = json.loads(payload or b"[]")
+    found: list[LibraryRef] = []
+    for entry in entries:
+        item_id = entry.get("ItemId") or entry.get("Id") or ""
+        raw_locations = entry.get("Locations") or []
+        found.append(
+            LibraryRef(
+                name=str(entry.get("Name", "")),
+                item_id=str(item_id),
+                collection_type=str(entry.get("CollectionType", "") or ""),
+                locations=tuple(
+                    normalise_location(location)
+                    for location in raw_locations
+                    if str(location).strip()
+                ),
+            )
+        )
+    return found
+
+
+def parse_items(payload: bytes | str) -> list[ItemRef]:
+    """``/Items`` -> the items that name a path; a virtual item has nothing to check."""
+    return _items(json.loads(payload or b"{}"))
+
+
+def _items(body: dict) -> list[ItemRef]:
+    found: list[ItemRef] = []
+    for entry in body.get("Items") or []:
+        path = str(entry.get("Path") or "").strip()
+        if not path:
+            continue
+        found.append(
+            ItemRef(
+                item_id=str(entry.get("Id") or ""),
+                name=str(entry.get("Name") or ""),
+                kind=str(entry.get("Type") or ""),
+                path=path,
+            )
+        )
+    return found
 
 
 class HttpJellyfinClient:
@@ -61,18 +135,32 @@ class HttpJellyfinClient:
         return b"Version" in payload or b"version" in payload
 
     def libraries(self) -> list[LibraryRef]:
-        payload = json.loads(self._request("/Library/VirtualFolders") or b"[]")
-        found: list[LibraryRef] = []
-        for entry in payload:
-            item_id = entry.get("ItemId") or entry.get("Id") or ""
-            found.append(
-                LibraryRef(
-                    name=str(entry.get("Name", "")),
-                    item_id=str(item_id),
-                    collection_type=str(entry.get("CollectionType", "") or ""),
-                )
+        payload = self._request("/Library/VirtualFolders")
+        return parse_virtual_folders(payload)
+
+    def item_paths(self, library_id: str, *, page_size: int = 500) -> list[ItemRef]:
+        """Every item under one library that names a path, whatever its type.
+
+        Read-only and paged by ``StartIndex``: the largest measured library (781
+        items) costs two requests, and a page that comes back empty ends the
+        walk, so a server that caps ``Limit`` below what was asked cannot loop it.
+        """
+        found: list[ItemRef] = []
+        start = 0
+        while True:
+            query = (
+                f"?ParentId={library_id}&Recursive=true&Fields=Path"
+                f"&EnableImages=false&EnableUserData=false"
+                f"&Limit={page_size}&StartIndex={start}"
             )
-        return found
+            body = json.loads(self._request(f"/Items{query}") or b"{}")
+            batch = _items(body)
+            if not batch:
+                return found
+            found.extend(batch)
+            start += len(batch)
+            if start >= int(body.get("TotalRecordCount") or 0):
+                return found
 
     def refresh(self, library: str | None = None) -> bool:
         if library:

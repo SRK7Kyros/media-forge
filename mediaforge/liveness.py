@@ -259,6 +259,12 @@ class LivenessSweeper:
 
     def _prune(self, row: LinkRecord, result: SweepResult) -> None:
         target = Path(row.target_path)
+        if not self._inside_clone(target):
+            result.errors.append(
+                f"{target}: outside the clone root {self.settings.clone_root}; "
+                "liveness removes only entries it made inside that tree"
+            )
+            return
         if fsutil.exists(target):
             if not self._owns(row, target):
                 result.errors.append(
@@ -283,7 +289,19 @@ class LivenessSweeper:
     def _owns(self, row: LinkRecord, target: Path) -> bool:
         return fsutil.entry_owned_by(target, row.source_path, row.target_ino)
 
+    def _inside_clone(self, path: Path) -> bool:
+        return fsutil.is_within(path, self.settings.clone_root)
+
     def _unlink(self, path: Path) -> bool:
+        """Delete one clone entry, and refuse anything outside the clone root.
+
+        Provenance in this file is "this tool created the entry", and that claim
+        is only true inside the tree it writes. A row naming a path elsewhere (a
+        restored database, a clone root that moved, a hand-edited row) is not
+        evidence of ownership, so it is reported rather than acted on.
+        """
+        if not self._inside_clone(path):
+            return False
         try:
             os.unlink(str(path))
         except FileNotFoundError:

@@ -25,7 +25,14 @@ from .anime_map import FixtureError
 from .config import LIBRARIES, ConfigError, Settings, load_settings, validate
 from .daemon import Daemon, SubprocessRunner
 from .exitcodes import EXIT_CONFIG, EXIT_LOCKED, EXIT_OK, EXIT_PROBLEMS, EXIT_UNREACHABLE
-from .jellyfin import HttpJellyfinClient, JellyfinError
+from .jellyfin import HttpJellyfinClient, ItemRef, JellyfinError
+from .jellyfin_audit import (
+    GhostItem,
+    dangling_items,
+    describe_foreign,
+    describe_ghost,
+    foreign_locations,
+)
 from .jellyfin_refresh import Refresher
 from .linker import Linker
 from .liveness import LivenessSweeper, SweepResult
@@ -613,7 +620,11 @@ def _cmd_jellyfin_check(args: argparse.Namespace) -> int:
 
     lines = [f"Jellyfin at {settings.jellyfin_url}"]
     for library in libraries:
-        lines.append(f"  {library.name:<24} {library.collection_type or '-':<8} {library.item_id}")
+        locations = ", ".join(library.locations) or "-"
+        lines.append(
+            f"  {library.name:<24} {library.collection_type or '-':<8} "
+            f"{library.item_id:<32} {locations}"
+        )
 
     mapping = _map_libraries(settings, libraries)
     lines.append("")
@@ -621,20 +632,76 @@ def _cmd_jellyfin_check(args: argparse.Namespace) -> int:
     for library, item_id in mapping.items():
         lines.append(f"MF_JELLYFIN_LIB_{library.upper()}={item_id}")
     missing = [library for library in LIBRARIES if library not in mapping]
+
+    foreign = foreign_locations(settings, libraries, mapping)
+    ghosts: list[GhostItem] = []
+    item_errors: list[str] = []
+    if not args.no_ghosts:
+        items_by_library: dict[str, list[ItemRef]] = {}
+        for library, item_id in mapping.items():
+            try:
+                items_by_library[library] = client.item_paths(item_id)
+            except JellyfinError as exc:
+                item_errors.append(f"{library}: cannot list items: {exc}")
+        ghosts = dangling_items(items_by_library)
+
+    # A ghost is an observation, not a verdict: Jellyfin's item list is not this
+    # tool's to clean, and `--no-ghosts` must not turn a red check green. What
+    # makes the check fail is the library's *definition* disagreeing with the
+    # clone root, or an item list that could not be read at all.
+    problems = missing or foreign or item_errors
+    if foreign:
+        lines.append("")
+        lines.append("locations outside the one-way sync:")
+        lines.extend(f"  {describe_foreign(entry)}" for entry in foreign)
+    if ghosts:
+        lines.append("")
+        lines.append(f"items Jellyfin lists whose path no longer resolves: {len(ghosts)}")
+        lines.extend(f"  {describe_ghost(entry)}" for entry in ghosts[: int(args.limit)])
+        if len(ghosts) > int(args.limit):
+            lines.append(f"  ... and {len(ghosts) - int(args.limit)} more")
+    if item_errors:
+        lines.append("")
+        lines.append("cannot walk the item list:")
+        lines.extend(f"  {error}" for error in item_errors)
     if missing:
         lines.append("")
         lines.append(f"unmatched: {', '.join(missing)} (name the library folder accordingly)")
+    if foreign or ghosts or item_errors:
+        lines.append("")
+        lines.append("nothing was changed: this command only reads")
 
     payload = {
         "libraries": [
-            {"name": lib.name, "type": lib.collection_type, "id": lib.item_id}
+            {
+                "name": lib.name,
+                "type": lib.collection_type,
+                "id": lib.item_id,
+                "locations": list(lib.locations),
+            }
             for lib in libraries
         ],
         "env": {f"MF_JELLYFIN_LIB_{k.upper()}": v for k, v in mapping.items()},
         "unmatched": missing,
+        "foreign_locations": [
+            {"library": entry.library, "expected": entry.expected, "path": entry.actual}
+            for entry in foreign
+        ],
+        "ghosts": [
+            {
+                "library": entry.library,
+                "id": entry.item_id,
+                "name": entry.name,
+                "type": entry.kind,
+                "path": entry.path,
+            }
+            for entry in ghosts
+        ],
+        "item_errors": item_errors,
+        "ok": not problems,
     }
     _emit(args, payload, lines)
-    return EXIT_OK if not missing else EXIT_PROBLEMS
+    return EXIT_OK if not problems else EXIT_PROBLEMS
 
 
 def _map_libraries(settings: Settings, libraries: list) -> dict[str, str]:
@@ -842,6 +909,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     jellyfin = sub.add_parser("jellyfin-check", help="print the .env library ids")
     common(jellyfin, sources=False)
+    jellyfin.add_argument(
+        "--no-ghosts",
+        action="store_true",
+        help="skip the item walk that reports paths Jellyfin lists but cannot resolve",
+    )
+    jellyfin.add_argument(
+        "--limit", type=int, default=40, help="ghost rows shown before the count"
+    )
     jellyfin.set_defaults(func=_cmd_jellyfin_check)
 
     seasons = sub.add_parser(
