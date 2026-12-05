@@ -78,6 +78,13 @@ the source in place. **Never call, restore or re-implement that tool.**
   season (`My Hero Academia`, `My Hero Academia 2`, …) folds those siblings onto
   one folder as seasons 1-N (`mediaforge/naming/split_seasons.py`; the rule and
   its catalogue measurement are in `README.md`, *Anime season layout*).
+  **Both name orders are read** - `<Folder> <res> - E001.mkv` and, since
+  2026-12-05, `<Folder> - E001 1080p.mkv` - because the downloader moved the
+  resolution behind the episode label and a half-migrated tree holds both at once.
+  Anchoring the episode on the end of the name read every renamed folder as one
+  movie and collapsed its episodes onto a single target (the same shape as the
+  2026-11-28 pass); fixed in `b48d72b`, pinned by
+  `tests/test_streaming_community_absolutes.py::test_a_mixed_folder_of_both_name_orders_plans_every_episode`.
   The old `animeunity` root at `D:\Shows` was removed on
   2026-11-28; the `animeunity` plugin stays for a tree of that shape. Clone root:
   `D:\Media\Jellyfin`.
