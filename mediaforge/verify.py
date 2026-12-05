@@ -164,7 +164,11 @@ def _walk_skipping_junk(root: Path):
     import os
 
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        dirnames[:] = sorted(
+            name
+            for name in dirnames
+            if not name.startswith(".") and not fsutil.is_reparse_point(Path(dirpath) / name)
+        )
         yield dirpath, dirnames, sorted(filenames)
 
 

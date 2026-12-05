@@ -85,6 +85,26 @@ def test_find_by_inode_covers_both_sides(store: SqliteStateStore) -> None:
     assert len(store.find_by_inode(1, 7)) == 1
 
 
+def test_a_volume_serial_above_signed_64_bits_is_still_storable(
+    store: SqliteStateStore,
+) -> None:
+    """``st_dev`` is unsigned 64-bit; SQLite INTEGER is signed and refuses it.
+
+    Measured on ``E:``: ``st_dev`` 12430743608705892622. The row must round-trip
+    and stay findable by the identity the filesystem reports.
+    """
+    serial = 12430743608705892622
+    store.put_pending(
+        _record(r"E:\a.mkv", r"D:\clone\a.mkv", source_dev=serial, target_dev=serial)
+    )
+
+    stored = store.get_link(r"E:\a.mkv")
+    assert stored is not None
+    assert stored.source_dev == serial - (1 << 64)
+    assert stored.target_dev == stored.source_dev
+    assert len(store.find_by_inode(serial, 2)) == 1
+
+
 def test_nfo_hash_is_updated_by_target(store: SqliteStateStore) -> None:
     store.put_pending(_record(r"D:\a.mkv", r"D:\clone\a.mkv"))
     store.set_nfo(r"D:\clone\a.mkv", "deadbeef", ts=5)

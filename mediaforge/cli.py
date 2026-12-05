@@ -89,7 +89,15 @@ def _root_line(outcome: RootOutcome) -> str:
     counts = outcome.result.counts if outcome.result else {}
     bits = ", ".join(
         f"{key} {counts[key]}"
-        for key in ("created", "repointed", "adopted", "pruned", "nfo_written", "errors")
+        for key in (
+            "created",
+            "repointed",
+            "adopted",
+            "pruned",
+            "kept",
+            "nfo_written",
+            "errors",
+        )
         if counts.get(key)
     )
     verdict = outcome.result.outcome if outcome.result else "planned"
@@ -304,16 +312,18 @@ def _sweep_payload(result: SweepResult, *, dry_run: bool) -> dict[str, Any]:
         "dry_run": dry_run,
         "pruned": list(result.pruned),
         "errors": list(result.errors),
+        "kept_titles": list(result.kept),
         "libraries": sorted(result.libraries),
         "paused_roots": sorted(result.paused_roots),
     }
 
 
 def _sweep_lines(result: SweepResult, *, grace: float) -> list[str]:
-    if not result.pruned and not result.errors and not result.paused_roots:
+    if not result.pruned and not result.errors and not result.paused_roots and not result.kept:
         return ["no dangling entries"]
     lines = [f"pruned {path} (source gone)" for path in result.pruned]
     lines += [f"warning: {error}" for error in result.errors]
+    lines += [f"kept {entry}" for entry in result.kept]
     for root_id in sorted(result.paused_roots):
         lines.append(
             f"pruning paused for {root_id}: its path is not readable, so nothing under "

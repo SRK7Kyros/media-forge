@@ -8,11 +8,13 @@ without a real library.
 from __future__ import annotations
 
 import os
+import stat
 import tempfile
 import uuid
 from pathlib import Path, PureWindowsPath
 
 CHUNK = 1024 * 1024
+REPARSE_FLAG = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 
 def normalise(path: Path | str) -> str:
@@ -73,6 +75,20 @@ def inode_of(path: Path | str) -> tuple[int, int]:
     return info.st_dev, info.st_ino
 
 
+def sqlite_int(value: int) -> int:
+    """Map a file identity into SQLite's *signed* 64-bit INTEGER range.
+
+    ``st_dev`` and ``st_ino`` are unsigned 64-bit on Windows, and a volume
+    serial can exceed ``2**63-1`` (measured on ``E:``: 12430743608705892622),
+    which SQLite refuses with ``Python int too large to convert to SQLite
+    INTEGER``. Wrapping to two's complement is lossless - the same 64 bits - and
+    only this column writes and the lookups that compare against it go through
+    it, so an identity that fit before is stored unchanged.
+    """
+    wrapped = value & 0xFFFFFFFFFFFFFFFF
+    return wrapped - (1 << 64) if wrapped >= (1 << 63) else wrapped
+
+
 def hardlink_count(path: Path | str) -> int:
     """``st_nlink``: 1 means the tracked file has no other hard link."""
     return os.stat(str(path)).st_nlink
@@ -89,6 +105,41 @@ def exists(path: Path | str) -> bool:
 
 def is_symlink(path: Path | str) -> bool:
     return os.path.islink(str(path))
+
+
+def is_reparse_point(path: Path | str) -> bool:
+    """A junction, a directory link, or any other reparse point.
+
+    ``os.path.islink`` misses a Windows *junction* (Python 3.11 reports one as a
+    plain directory), so the attribute is read from ``lstat``. POSIX has no such
+    attribute and every link there is a symbolic link.
+    """
+    text = str(path)
+    if os.path.islink(text):
+        return True
+    try:
+        info = os.lstat(text)
+    except OSError:
+        return False
+    return bool(getattr(info, "st_file_attributes", 0) & REPARSE_FLAG)
+
+
+def remove_empty_dir(path: Path | str) -> bool:
+    """Remove one empty *real* directory; refuse a link without touching it.
+
+    ``os.rmdir`` on a directory junction removes only the link (measured on this
+    host's Python 3.11.5), while ``os.walk`` and ``shutil.rmtree`` descend it -
+    so a delete aimed at a *logical* path either leaves the bytes where they are
+    or reaches the directory behind the link. The only directory this tree may
+    remove is one this tool made: a real, empty one.
+    """
+    if is_reparse_point(path):
+        return False
+    try:
+        os.rmdir(str(path))
+    except OSError:
+        return False
+    return True
 
 
 def link_target(path: Path | str) -> Path | None:
@@ -128,7 +179,7 @@ def entry_owned_by(path: Path | str, source: Path | str, recorded_ino: int | Non
     if recorded_ino is None:
         return False
     try:
-        return inode_of(path)[1] == recorded_ino
+        return sqlite_int(inode_of(path)[1]) == recorded_ino
     except OSError:
         return False
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -39,6 +40,27 @@ def write(path: Path, data: bytes = b"x" * 4096) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
     return path
+
+
+def link_dir(link: Path, target: Path) -> bool:
+    """Link one directory to another: a junction on Windows, a symlink elsewhere.
+
+    A junction is what a title on another volume is, in practice, so the tests
+    make the real thing rather than a symbolic link that happens to work. False
+    means this host cannot create one and the caller should skip.
+    """
+    if os.name == "nt":
+        done = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+            capture_output=True,
+            check=False,
+        )
+        return done.returncode == 0
+    try:
+        os.symlink(target, link, target_is_directory=True)
+    except OSError:
+        return False
+    return True
 
 
 def make_env(clone: Path, state: Path, sources: dict[str, Path], **extra: str) -> dict[str, str]:

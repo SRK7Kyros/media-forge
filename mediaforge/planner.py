@@ -47,6 +47,7 @@ class PlanReport:
 class Planner:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        self._clone_device = fsutil.volume_of(settings.clone_root)
 
     # ── paths ───────────────────────────────────────────────────────────────
 
@@ -83,6 +84,20 @@ class Planner:
     ) -> PlanReport:
         report = PlanReport(ops=(), items=items)
         known_inodes = {(media.dev, media.ino): media for media in scan.files}
+        for title in scan.unreadable:
+            report.warnings.append(
+                f"{title.relpath}: cannot be read at {title.real_path} ({title.error}); "
+                "keeping every tracked entry under it"
+            )
+        # A title that exists but cannot be enumerated is not empty: nothing
+        # under it may be pruned while it is unreadable. Both its logical name
+        # and the path its bytes actually live at are protected, so a row is
+        # kept whichever form an earlier run recorded.
+        protected = tuple(
+            path
+            for title in scan.unreadable
+            for path in (scan.root_path / title.relpath, title.real_path)
+        )
 
         chosen, chosen_ops = self._resolve_collisions(items, report)
         ops: list[Op] = list(chosen_ops)
@@ -163,7 +178,14 @@ class Planner:
                 )
 
         ops.extend(
-            self._prune_ops(planned_targets, planned_dirs, rows_by_source, moved_from, report)
+            self._prune_ops(
+                planned_targets,
+                planned_dirs,
+                rows_by_source,
+                moved_from,
+                report,
+                protected=protected,
+            )
         )
         ops.extend(
             Op("MKDIR", fsutil.normalise(path), None, ())
@@ -219,6 +241,13 @@ class Planner:
         row: LinkRecord | None,
         known_inodes: Mapping[tuple[int, int], MediaFile],
     ) -> tuple[str | None, str | None]:
+        if self.settings.link_mode != "symlink" and item.source.dev != self._clone_device:
+            return None, (
+                f"{item.source.path} is on volume {fsutil.volume_name(item.source.path)} but the "
+                f"clone root {self.settings.clone_root} is on "
+                f"{fsutil.volume_name(self.settings.clone_root)}; a hard link cannot cross "
+                "volumes, so a title reached through a directory link needs MF_LINK_MODE=symlink"
+            )
         if not fsutil.exists(target):
             return "LINK_CREATE", None
         if self._links_source(target, item.source.path):
@@ -289,6 +318,8 @@ class Planner:
         rows: Mapping[str, LinkRecord],
         moved_from: set[str],
         report: PlanReport,
+        *,
+        protected: tuple[Path, ...] = (),
     ) -> list[Op]:
         ops: list[Op] = []
         pruned_dirs: set[Path] = set()
@@ -313,6 +344,9 @@ class Planner:
         for row in rows.values():
             target_key = fsutil.normalise(row.target_path)
             if target_key in planned_targets:
+                continue
+            if any(fsutil.is_within(row.source_path, root) for root in protected):
+                report.counts["kept"] = report.counts.get("kept", 0) + 1
                 continue
             # A row whose target moved was already pruned (and counted) where the
             # move was planned. Emitting it again here unlinks the same file twice

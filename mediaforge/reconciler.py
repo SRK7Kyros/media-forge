@@ -122,11 +122,9 @@ class Reconciler:
             return "pruned"
 
         if op.kind == "DIR_PRUNE":
-            try:
-                os.rmdir(op.target_path)
-                return "removed"
-            except OSError:
-                return "not empty"
+            if fsutil.is_reparse_point(op.target_path):
+                return "refused: a link is not a directory this tool made"
+            return "removed" if fsutil.remove_empty_dir(op.target_path) else "not empty"
 
         if op.kind == "SKIP":
             return op.detail_dict().get("reason", "skipped")
@@ -223,12 +221,16 @@ def prune_empty_library_dirs(settings: Settings, libraries: set[str]) -> list[Pa
         root = settings.clone_root / settings.library_dirs[library]
         if not root.is_dir():
             continue
-        for dirpath, _dirnames, _filenames in os.walk(root, topdown=False):
-            if Path(dirpath) == root:
-                continue
-            try:
-                os.rmdir(dirpath)
-            except OSError:
-                continue
-            removed.append(Path(dirpath))
+        candidates: list[Path] = []
+        for dirpath, dirnames, _filenames in os.walk(root, topdown=True):
+            dirnames[:] = [
+                name
+                for name in dirnames
+                if not fsutil.is_reparse_point(Path(dirpath) / name)
+            ]
+            if Path(dirpath) != root:
+                candidates.append(Path(dirpath))
+        for directory in sorted(candidates, key=lambda path: -len(path.parts)):
+            if fsutil.remove_empty_dir(directory):
+                removed.append(directory)
     return removed

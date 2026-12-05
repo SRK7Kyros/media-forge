@@ -14,6 +14,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import fsutil
 from .models import Op
 
 SCHEMA_VERSION = 1
@@ -277,13 +278,13 @@ class SqliteStateStore:
             "display_order=excluded.display_order, status=excluded.status",
             (
                 record.source_path,
-                record.source_dev,
-                record.source_ino,
+                fsutil.sqlite_int(record.source_dev),
+                fsutil.sqlite_int(record.source_ino),
                 record.source_size,
                 record.source_mtime_ns,
                 record.target_path,
-                record.target_dev,
-                record.target_ino,
+                fsutil.sqlite_int(record.target_dev),
+                fsutil.sqlite_int(record.target_ino),
                 record.target_size,
                 record.library,
                 record.plugin_id,
@@ -311,7 +312,7 @@ class SqliteStateStore:
         self._conn.execute(
             "UPDATE link SET status='done', target_ino=?, target_size=?, nfo_sha256=?, "
             "verified_ts=? WHERE source_path=?",
-            (target_ino, target_size, nfo_sha256, ts, source_path),
+            (fsutil.sqlite_int(target_ino), target_size, nfo_sha256, ts, source_path),
         )
         self._conn.commit()
 
@@ -355,7 +356,12 @@ class SqliteStateStore:
         rows = self._conn.execute(
             "SELECT * FROM link WHERE (source_dev=? AND source_ino=?) "
             "OR (target_dev=? AND target_ino=?)",
-            (dev, ino, dev, ino),
+            (
+                fsutil.sqlite_int(dev),
+                fsutil.sqlite_int(ino),
+                fsutil.sqlite_int(dev),
+                fsutil.sqlite_int(ino),
+            ),
         ).fetchall()
         return tuple(_link(row) for row in rows)
 

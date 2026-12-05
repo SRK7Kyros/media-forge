@@ -18,13 +18,29 @@ the source in place. **Never call, restore or re-implement that tool.**
   the pre-2026-11-13 behaviour and stays supported (same volume only,
   `mediaforge/config.py::validate` enforces it). A copy is never an acceptable fallback
   (it doubles 670 GB of media).
+- **A title may itself be a directory link to another volume** (`streaming-community`
+  places a title on a second content root and links it into the source tree).
+  `scan.py` follows it at depth one only, names the *real* path in every
+  `MediaFile.path` (so the clone link points at the volume that holds the bytes)
+  while `relpath` stays logical, and refuses any link whose target is inside the
+  root or contains it, or whose target was already visited. Deeper links are
+  still never followed.
+- **An unreadable title is not an empty one.** A title whose target cannot be
+  enumerated (volume away, permission, transient I/O) is reported on
+  `ScanResult.unreadable`; the planner and the liveness row pass keep every row
+  under it and log a warning. Only a readable, genuinely empty title prunes.
+- **Delete a directory as the real path or not at all.** `os.rmdir` on a junction
+  removes only the link and `os.walk`/`shutil.rmtree` descend it, so every
+  clone-side walk prunes reparse-point dirnames, `DIR_PRUNE` and
+  `prune_empty_library_dirs` refuse one, and `fsutil.remove_empty_dir` is the only
+  way they remove a directory.
 
 ## Layout
 
 | path | role |
 |---|---|
 | `mediaforge/config.py` | `.env` + env → `Settings`; `validate()` is the only place that may reject startup |
-| `mediaforge/scan.py` | one `stat` walk per root; `signature` drives polling |
+| `mediaforge/scan.py` | one `stat` walk per root (a title-level link is followed); `signature` drives polling |
 | `mediaforge/registry.py` | confidence competition between plugins |
 | `mediaforge/planner.py` | diff → ordered `Op` list; owns every prune decision |
 | `mediaforge/reconciler.py` | executes `Op`s; journaled, row-before-syscall |
@@ -130,6 +146,25 @@ the source in place. **Never call, restore or re-implement that tool.**
   `validate()` warns. Never run `sync` from a plain shell against a real clone root
   in symlink mode: it would unlink a target and then fail to recreate it. The
   `MediaForge` task runs elevated, so it is the only writer that matters.
+- **A directory junction is not a symlink to Python, and its target is global.**
+  Measured 2026-12-05 on this host's Python 3.11: `os.path.islink` is False,
+  `os.lstat` carries `FILE_ATTRIBUTE_REPARSE_POINT` (that is the only test),
+  `os.stat` answers the target's `(st_dev, st_ino)`, `os.path.realpath` resolves
+  it, `os.walk(..., followlinks=False)` *descends* it, and a dangling junction
+  keeps `lexists` True while `isdir`/`scandir` fail. Because a junction is
+  resolved in the global device namespace, a Windows service such as
+  `JellyfinServer` (LocalSystem) resolves it exactly as an interactive session
+  does; only `subst`/`DefineDosDevice` drive letters are per-session. And
+  `os.rmdir` on a junction removes only the link while `shutil.rmtree` descends
+  it - a delete must go to the real path or refuse.
+- **A volume serial can be larger than SQLite's signed INTEGER.** `st_dev` and
+  `st_ino` are unsigned 64-bit on Windows and `E:`'s serial is
+  12430743608705892622, so the *first* linked title on `E:` failed its
+  `LINK_CREATE` with `Python int too large to convert to SQLite INTEGER` while
+  the scan itself was correct. Every identity column write and every lookup that
+  compares one goes through `fsutil.sqlite_int` (two's complement into the signed
+  range), and `fsutil.entry_owned_by` compares through it too; a value that
+  already fitted is stored unchanged, so no row needed migrating.
 - **Legacy hard links are reclaimed through the recorded inode.** Rows written
   before the symlink switch record the file inode, not a link target;
   `fsutil.entry_owned_by` accepts either a link naming the source or a hard link

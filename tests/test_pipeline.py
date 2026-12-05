@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
+from dataclasses import replace
+from pathlib import Path, PurePath
 
 from mediaforge import fsutil
 from mediaforge.config import load_settings
 from mediaforge.linker import Linker
+from mediaforge.models import MediaFile, PlannedItem, ScanResult, TargetPath
 from mediaforge.pipeline import Pipeline, SyncReport
+from mediaforge.planner import Planner
 from mediaforge.state import LinkRecord, SqliteStateStore
 
 from .conftest import Fixture, build_library, make_env, requires_symlinks, write
@@ -315,3 +318,43 @@ def test_interrupted_run_leaves_a_recoverable_pending_row(pipeline, library: Fix
     assert report.ok
     assert target.exists()
     assert store.pending_count() == 0
+
+
+def test_hardlink_mode_refuses_a_title_on_another_volume(library: Fixture) -> None:
+    """A hard link cannot cross volumes, so the plan says so instead of failing later."""
+    settings = replace(library.settings, link_mode="hardlink")
+    source = MediaFile(
+        path=Path("E:/Shows/Linked (2020)/Linked (2020).mkv"),
+        relpath=PurePath("Linked (2020)/Linked (2020).mkv"),
+        size=1,
+        mtime_ns=1,
+        dev=-1,
+        ino=1,
+        root_id="shows",
+    )
+    item = PlannedItem(
+        source=source,
+        target=TargetPath("movies", PurePath("Linked (2020)/Linked (2020).mkv")),
+        nfos=(),
+        sort_title=None,
+        franchise=None,
+        order=None,
+        plugin_id="streaming_community",
+    )
+    scan = ScanResult(
+        root_id="shows",
+        root_path=library.shows,
+        files=(source,),
+        dirs=(),
+        signature="",
+        skipped=(),
+    )
+
+    report = Planner(settings).build(
+        root_id="shows", scan=scan, items=(item,), previous={}
+    )
+
+    assert report.errors
+    assert any("cross volumes" in error for error in report.errors)
+    assert not [op for op in report.ops if op.kind.startswith("LINK")]
+

@@ -6,12 +6,15 @@ import os
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
 from mediaforge import fsutil
 from mediaforge.linker import Linker
 from mediaforge.liveness import LivenessSweeper
+from mediaforge.reconciler import prune_empty_library_dirs
 from mediaforge.state import SqliteStateStore
 
-from .conftest import Fixture, requires_symlinks
+from .conftest import Fixture, link_dir, requires_symlinks, write
 
 pytestmark = requires_symlinks
 
@@ -307,3 +310,74 @@ def test_a_row_naming_a_path_outside_the_clone_root_is_refused(
     assert outside.is_file(), "liveness must not delete anything outside the clone root"
     assert result.pruned == []
     assert any("outside the clone root" in error for error in result.errors)
+
+
+def test_a_title_whose_volume_is_away_keeps_its_rows_and_its_links(
+    pipeline, library: Fixture, tmp_path: Path
+) -> None:
+    """A linked title that cannot be read is not a deleted title."""
+    pipe, store = pipeline
+    external = tmp_path / "external"
+    write(external / "Linked (2020) 1080p.mkv")
+    if not link_dir(library.source("shows") / "Linked (2020)", external):
+        pytest.skip("this host cannot create a directory link")
+
+    pipe.sync(trigger="first", root_ids=("shows",))
+    source = external / "Linked (2020) 1080p.mkv"
+    target = library.clone / "Movies" / "Linked (2020)" / "Linked (2020).mkv"
+    assert os.path.islink(target)
+    linked = fsutil.link_target(target)
+    assert linked is not None and fsutil.normalise(linked) == fsutil.normalise(source)
+    row = store.get_link(fsutil.normalise(source))
+    assert row is not None
+
+    away = tmp_path / "external-away"
+    external.rename(away)
+
+    report = pipe.sync(trigger="second", root_ids=("shows",))
+
+    assert report.ok
+    plan = report.roots[0].plan
+    assert plan is not None
+    assert any("keeping every tracked entry" in warning for warning in plan.warnings)
+    assert not [op for op in plan.ops if op.kind == "FILE_PRUNE"]
+    assert fsutil.exists(target)
+    assert store.get_link(fsutil.normalise(source)) is not None
+
+    clock = Clock()
+    sweeper = _sweeper(library, store, clock)
+    sweeper.sweep(grace_s=0.0)
+    clock.advance(library.settings.liveness_grace_s + 0.5)
+    swept = sweeper.sweep(grace_s=0.0)
+
+    assert swept.pruned == []
+    assert any("Linked (2020)" in entry for entry in swept.kept)
+    assert fsutil.exists(target)
+    assert store.get_link(fsutil.normalise(source)) is not None
+
+    away.rename(external)
+    pipe.sync(trigger="third", root_ids=("shows",))
+    assert target.is_file()
+
+
+def test_a_directory_link_inside_the_clone_tree_is_never_removed(
+    pipeline, library: Fixture, tmp_path: Path
+) -> None:
+    """``rmtree``/``rmdir`` on a junction reaches or leaves the wrong thing."""
+    pipe, store = pipeline
+    pipe.sync(trigger="first")
+    external = tmp_path / "external"
+    write(external / "keep.mkv")
+    link = library.clone / "Movies" / "Linked (2020)"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if not link_dir(link, external):
+        pytest.skip("this host cannot create a directory link")
+
+    assert fsutil.remove_empty_dir(link) is False
+    assert os.path.lexists(link)
+
+    removed = prune_empty_library_dirs(library.settings, {"movies"})
+
+    assert link not in removed
+    assert os.path.lexists(link)
+    assert (external / "keep.mkv").is_file()

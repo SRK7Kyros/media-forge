@@ -97,6 +97,7 @@ def test_sync_full_reports_the_sweep_in_its_payload(tmp_path: Path, monkeypatch,
         "dry_run": True,
         "pruned": [],
         "errors": [],
+        "kept_titles": [],
         "libraries": [],
         "paused_roots": [],
     }

@@ -50,6 +50,20 @@ class DirectorySample:
 
 
 @dataclass(frozen=True, slots=True)
+class UnreadableTitle:
+    """A title whose own directory exists but cannot be enumerated.
+
+    ``real_path`` is where its bytes are (the junction target, or the directory
+    itself). Every row under it is kept until it is readable again: a volume
+    that is asleep looks exactly like a title whose files are all gone.
+    """
+
+    relpath: str
+    real_path: Path
+    error: str
+
+
+@dataclass(frozen=True, slots=True)
 class ScanResult:
     root_id: str
     root_path: Path
@@ -57,6 +71,7 @@ class ScanResult:
     dirs: tuple[DirectorySample, ...]
     signature: str
     skipped: tuple[str, ...]
+    unreadable: tuple[UnreadableTitle, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

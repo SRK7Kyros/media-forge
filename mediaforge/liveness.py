@@ -25,6 +25,7 @@ still real?" - and it only ever removes an entry it can prove it created.
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from collections.abc import Mapping
@@ -32,11 +33,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import fsutil
-from .config import Settings
+from .config import Settings, SourceRoot
 from .linker import Linker
 from .models import Op
 from .reconciler import prune_empty_library_dirs
+from .scan import probe_title_dirs
 from .state import LinkRecord, SqliteStateStore
+
+logger = logging.getLogger("mediaforge.liveness")
 
 FOLDER_NFOS = ("movie.nfo", "tvshow.nfo", "season.nfo")
 
@@ -45,6 +49,7 @@ FOLDER_NFOS = ("movie.nfo", "tvshow.nfo", "season.nfo")
 class SweepResult:
     pruned: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    kept: list[str] = field(default_factory=list)
     libraries: set[str] = field(default_factory=set)
     paused_roots: set[str] = field(default_factory=set)
 
@@ -81,6 +86,7 @@ class LivenessSweeper:
         self._orphan_missing_since: dict[str, float] = {}
         self._next_tree_sweep = 0.0
         self._run_id: int | None = None
+        self._kept_cache: dict[str, tuple[Path, ...]] = {}
 
     def sweep(
         self, *, grace_s: float | None = None, force_tree: bool = False
@@ -95,7 +101,9 @@ class LivenessSweeper:
         now = self._clock()
         grace = self.settings.liveness_grace_s if grace_s is None else max(0.0, grace_s)
         self._run_id = None
+        self._kept_cache = {}
         available = self._available_roots(result)
+        sources = {source.root_id: source for source in self.settings.sources}
         seen: set[str] = set()
         for row in self.store.iter_links():
             key = fsutil.normalise(row.source_path)
@@ -104,6 +112,12 @@ class LivenessSweeper:
                 self._missing_since.pop(key, None)
                 continue
             if fsutil.exists(row.source_path):
+                self._missing_since.pop(key, None)
+                continue
+            if any(
+                fsutil.is_within(row.source_path, prefix)
+                for prefix in self._kept_prefixes(row.root_id, sources.get(row.root_id), result)
+            ):
                 self._missing_since.pop(key, None)
                 continue
             first_seen = self._missing_since.setdefault(key, now)
@@ -151,6 +165,35 @@ class LivenessSweeper:
                 result.paused_roots.add(source.root_id)
         return available
 
+    def _kept_prefixes(
+        self, root_id: str, source: SourceRoot | None, result: SweepResult
+    ) -> tuple[Path, ...]:
+        """Where the rows of a title that cannot be enumerated right now live.
+
+        A per-row "does this file exist" answers no for every file of a title on
+        a sleeping volume, exactly as it does for a deleted file, so the title
+        has to be probed as a whole before a single row is judged. The answer is
+        cached per sweep: only a missing row asks.
+        """
+        if root_id in self._kept_cache:
+            return self._kept_cache[root_id]
+        prefixes: list[Path] = []
+        if source is not None and fsutil.is_dir(source.path):
+            for probe in probe_title_dirs(source.path, self.settings.exclude_globs):
+                if probe.walkable:
+                    continue
+                prefixes.extend((probe.logical, probe.target))
+                message = (
+                    f"{source.root_id}/{probe.relpath} cannot be read at {probe.target} "
+                    f"({probe.error})"
+                )
+                if message not in result.kept:
+                    result.kept.append(message)
+                    logger.warning("%s; keeping every tracked entry under it", message)
+        kept = tuple(prefixes)
+        self._kept_cache[root_id] = kept
+        return kept
+
     def _tree_sweep(
         self,
         now: float,
@@ -177,6 +220,20 @@ class LivenessSweeper:
             for source in self.settings.sources
             if available.get(source.root_id, True)
         ]
+        # A title on another volume is a link target outside its source root;
+        # its own real path is what the clone link names, so it has to be one of
+        # the roots this pass recognises as "this tool's entry". Only a title
+        # that is readable right now is added: an offline one must not make its
+        # dangling links prunable.
+        for source in self.settings.sources:
+            if not available.get(source.root_id, True):
+                continue
+            roots.extend(
+                probe.target
+                for probe in probe_title_dirs(source.path, self.settings.exclude_globs)
+                if probe.walkable
+                and fsutil.normalise(probe.target) != fsutil.normalise(probe.logical)
+            )
         walked: set[str] = set()
         seen: set[str] = set()
         for library in sorted(self.settings.library_dirs):
@@ -184,7 +241,15 @@ class LivenessSweeper:
             if not base.is_dir():
                 continue
             walked.add(library)
-            for dirpath, _dirnames, filenames in os.walk(base):
+            for dirpath, dirnames, filenames in os.walk(base):
+                # Never walk through a link in the clone tree: the entries
+                # beyond it are not this tool's, and unlinking them would be a
+                # delete outside the tree it writes.
+                dirnames[:] = [
+                    name
+                    for name in dirnames
+                    if not fsutil.is_reparse_point(Path(dirpath) / name)
+                ]
                 for name in filenames:
                     path = Path(dirpath) / name
                     if not fsutil.is_symlink(path):
@@ -243,7 +308,15 @@ class LivenessSweeper:
             if not root.is_dir():
                 continue
             keeps: set[str] = set()
-            for dirpath, dirnames, filenames in os.walk(root, topdown=False):
+            folders: list[tuple[str, list[str], list[str]]] = []
+            for dirpath, dirnames, filenames in os.walk(root, topdown=True):
+                dirnames[:] = [
+                    name
+                    for name in dirnames
+                    if not fsutil.is_reparse_point(Path(dirpath) / name)
+                ]
+                folders.append((dirpath, list(dirnames), list(filenames)))
+            for dirpath, dirnames, filenames in reversed(folders):
                 # Any file that is not the folder's own NFO means the folder is not empty.
                 leftovers = any(name not in FOLDER_NFOS for name in filenames)
                 has_kept_child = any(
