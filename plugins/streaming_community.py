@@ -44,7 +44,14 @@ SEASON_MAP = Path(__file__).with_name("anime_seasons.json")
 YEAR_TAIL = re.compile(r"\(\d{4}\)\s*$")
 EPISODE_NAME = re.compile(r"S\d{1,2}\s*E\d{1,4}", re.IGNORECASE)
 ORDER_PREFIX = re.compile(r"^MCU \d+(?:\.\d+)+ - ")
-ABSOLUTE_EPISODE = re.compile(r"\s+-\s+E(?P<num>\d{1,4})$", re.IGNORECASE)
+# The episode label may carry the resolution after it: the downloader moved the
+# token from ``... 1080p - E01.mkv`` to ``... - E01 1080p.mkv`` on 2026-12-05, and
+# both shapes name the same episode. Anchoring on ``- E01`` alone read every
+# renamed folder as a single movie and collapsed its episodes onto one target -
+# the same shape of failure as the 2026-11-28 pass noted in the tests.
+ABSOLUTE_EPISODE = re.compile(
+    r"\s+-\s+E(?P<num>\d{1,4})(?:\s+\d{3,4}[pi])?$", re.IGNORECASE
+)
 
 
 def _season_map_path(options: Mapping[str, str]) -> Path:
@@ -53,7 +60,10 @@ def _season_map_path(options: Mapping[str, str]) -> Path:
 
 
 def _absolute_number(name: str) -> int | None:
-    """``"Bleach (2004) 1080p - E001.mkv"`` → ``1``; a movie name → ``None``."""
+    """``"Bleach (2004) 1080p - E001.mkv"`` → ``1``; a movie name → ``None``.
+
+    The renamed shape ``"Bleach (2004) - E001 1080p.mkv"`` answers ``1`` too.
+    """
     match = ABSOLUTE_EPISODE.search(Path(name).stem)
     return int(match.group("num")) if match is not None else None
 

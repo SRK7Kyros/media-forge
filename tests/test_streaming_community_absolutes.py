@@ -56,6 +56,28 @@ def test_absolute_episodes_go_to_the_anime_library() -> None:
     ]
 
 
+def test_a_mixed_folder_of_both_name_orders_plans_every_episode() -> None:
+    """The resolution moved after the label on 2026-12-05; both shapes are one episode.
+
+    A library migrated mid-run holds both orders at once, and anchoring the
+    episode on the end of the name read every renamed file as a movie.
+    """
+    items = _plan(
+        _media("Bleach (2004)", "Bleach (2004) 1080p - E003.mkv", 3),
+        _media("Bleach (2004)", "Bleach (2004) - E004 1080p.mkv", 4),
+        _media("Bleach (2004)", "Bleach (2004) 720p - E001.mkv", 1),
+        _media("Bleach (2004)", "Bleach (2004) - E002 720p.mkv", 2),
+    )
+
+    assert [item.target.library for item in items] == ["anime"] * 4
+    assert sorted(item.target.relative.name for item in items) == [
+        "Bleach (2004) - S01E01.mkv",
+        "Bleach (2004) - S01E02.mkv",
+        "Bleach (2004) - S01E03.mkv",
+        "Bleach (2004) - S01E04.mkv",
+    ]
+
+
 def test_a_mapped_show_keeps_its_arc_seasons() -> None:
     items = _plan(_media("One Piece (1999)", "One Piece (1999) 1080p - E0700.mkv", 1))
 
