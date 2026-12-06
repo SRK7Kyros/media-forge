@@ -294,13 +294,16 @@ into one video and names the span (`Detective Conan (1996) - E0185-E0188
 480p.mkv`, 27 such files and 72 labels on 2026-12-06). That file is ONE episode
 covering those labels — it lands as `S01E185-E188` with
 `<episodenumberend>188</episodenumberend>` in its episode `.nfo`, which Jellyfin
-maps onto `IndexNumberEnd`. The NFO is not optional: every multi-episode pattern
-in Jellyfin 12.4's path parser caps the first label at three digits
-(`Emby.Naming`, `(?<epnumber>[0-9]{1,3})…(?<endingepnumber>[0-9]{1,3})`), so a
-span inside a show that passes 999 — Conan reaches 1282 — can only be stated
-there. The inner labels are not items of their own, and a run crossing a season
-boundary (none does today) stops at its season's last episode, because one item
-cannot span two seasons.
+maps onto `IndexNumberEnd`. Both carriers are written for every run, because they
+stop being interchangeable at four digits. Measured on 12.4.0 with two link-only
+files and no `.nfo`: `S01E100-E101` became an episode `100`–`101` (the name alone
+was read), while `S01E1000-E1002` became an episode `1000` with **no** end — every
+multi-episode pattern in the path parser caps a label at three digits
+(`Emby.Naming`, `(?<epnumber>[0-9]{1,3})…(?<endingepnumber>[0-9]{1,3})`). A show
+that passes 999 — Conan reaches 1282 — can only state its end in the NFO. The
+inner labels are not items of their own, and a run crossing a season boundary
+(none does today) stops at its season's last episode, because one item cannot
+span two seasons.
 
 Every season folder of an absolute-numbered anime also gets a `season.nfo`
 (root `<season>`, the season number plus a `<plot>`/`<overview>` pair stating
