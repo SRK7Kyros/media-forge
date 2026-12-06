@@ -21,9 +21,11 @@ that is season 1, because the metadata provider has one show with N seasons.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections import defaultdict
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 from mediaforge import naming
@@ -31,6 +33,8 @@ from mediaforge.models import NfoSpec, PlannedItem
 from mediaforge.naming import franchise, parse, split_seasons
 from mediaforge.naming import seasons as seasonmap
 from mediaforge.plugin_api import DetectContext, Detected, PlanContext, read_bool
+
+logger = logging.getLogger(__name__)
 
 id = "streaming_community"
 name = "streaming-community downloader"
@@ -49,9 +53,28 @@ ORDER_PREFIX = re.compile(r"^MCU \d+(?:\.\d+)+ - ")
 # both shapes name the same episode. Anchoring on ``- E01`` alone read every
 # renamed folder as a single movie and collapsed its episodes onto one target -
 # the same shape of failure as the 2026-11-28 pass noted in the tests.
+#
+# The label may also name a run: the downloader merges a provider arc into one
+# video and says so in the name (``- E0185-E0188 480p.mkv``). That file is ONE
+# episode covering four labels, never a movie: without the range branch it fell
+# through to ``movie_layout`` and 26 of the 27 real files got no link at all,
+# while the 27th put a fake movie in the Movies library.
 ABSOLUTE_EPISODE = re.compile(
-    r"\s+-\s+E(?P<num>\d{1,4})(?:\s+\d{3,4}[pi])?$", re.IGNORECASE
+    r"\s+-\s+E(?P<start>\d{1,4})(?:-E?(?P<end>\d{1,4}))?(?:\s+\d{3,4}[pi])?$",
+    re.IGNORECASE,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class EpisodeSpan:
+    """The labels one file holds: ``E0185-E0188`` is ``start=185, end=188``."""
+
+    start: int
+    end: int | None = None
+
+    @property
+    def last(self) -> int:
+        return self.start if self.end is None else self.end
 
 
 def _season_map_path(options: Mapping[str, str]) -> Path:
@@ -59,13 +82,19 @@ def _season_map_path(options: Mapping[str, str]) -> Path:
     return Path(configured).expanduser() if configured else SEASON_MAP
 
 
-def _absolute_number(name: str) -> int | None:
+def _episode_span(name: str) -> EpisodeSpan | None:
     """``"Bleach (2004) 1080p - E001.mkv"`` → ``1``; a movie name → ``None``.
 
-    The renamed shape ``"Bleach (2004) - E001 1080p.mkv"`` answers ``1`` too.
+    The renamed shape ``"Bleach (2004) - E001 1080p.mkv"`` answers ``1`` too, and
+    ``"... - E0185-E0188 480p.mkv"`` answers ``185-188``. A backwards run keeps
+    the label the name states first: ``E0185-E0180`` is one episode, not a range.
     """
     match = ABSOLUTE_EPISODE.search(Path(name).stem)
-    return int(match.group("num")) if match is not None else None
+    if match is None:
+        return None
+    start = int(match.group("start"))
+    end = int(match.group("end")) if match.group("end") else None
+    return EpisodeSpan(start, end if end is not None and end > start else None)
 
 
 def detect(ctx: DetectContext) -> Detected:
@@ -152,11 +181,11 @@ def plan(ctx: PlanContext):
         for media, ref in episodes:
             if ref is not None:
                 continue
-            number = _absolute_number(media.path.name)
-            if number is None:
+            span = _episode_span(media.path.name)
+            if span is None:
                 movies.append(media)
             else:
-                numbered.append((media, number))
+                numbered.append((media, span))
 
         if shows:
             show_nfo = (
@@ -204,6 +233,56 @@ def plan(ctx: PlanContext):
             yield _item(media, layout)
 
 
+def _season_last_episode(show: seasonmap.ShowSeasons, season: int) -> int | None:
+    bounds = show.season_range(season)
+    if bounds is None:
+        return None
+    _first, last_absolute, count = bounds
+    return last_absolute if show.mode == "absolute" else count
+
+
+def _layout_numbers(
+    show: seasonmap.ShowSeasons | None,
+    span: EpisodeSpan,
+    season: int | None,
+) -> tuple[int, int, int | None]:
+    """Season, first label and last label of one file, in the anime layout.
+
+    An unmapped show, or a folder the provider split off, keeps absolute labels
+    in one season, so a run survives unchanged. A mapped show places the run by
+    its first label, and the last label is that season's own number for the end.
+    ``IndexNumberEnd`` cannot cross a season and a file is one item, so a run that
+    straddles a boundary stops at its season's last episode - measured on One
+    Piece's 692/693 edge.
+    """
+    if show is None:
+        return (season or 1), span.start, span.end
+    start = show.resolve(span.start)
+    if start is None:
+        # Past the snapshot: place() logs the fallback and keeps Season 01.
+        season_no, episode = seasonmap.place(show, span.start)
+        return season_no, episode, span.end
+    season_no, episode = start
+    if span.end is None:
+        return season_no, episode, None
+    end = show.resolve(span.end)
+    if end is not None and end[0] == season_no:
+        return season_no, episode, end[1]
+    last = _season_last_episode(show, season_no)
+    if last is None:
+        return season_no, episode, span.end
+    logger.warning(
+        "%s: %d-%d starts in Season %02d and ends outside it; the item keeps %d-%d",
+        show.title,
+        span.start,
+        span.end,
+        season_no,
+        episode,
+        last,
+    )
+    return season_no, episode, last
+
+
 def _anime_items(
     numbered,
     title_year,
@@ -235,22 +314,19 @@ def _anime_items(
         if emit_nfo
         else None
     )
-    placed: list[tuple[tuple[int, int], int, object]] = []
-    for media, number in numbered:
-        if split and season is not None:
-            season_no, episode = season, number
-        else:
-            season_no, episode = seasonmap.place(show, number)
-        placed.append(((season_no, episode), number, media))
+    placed: list[tuple[tuple[int, int], int | None, EpisodeSpan, object]] = []
+    for media, span in numbered:
+        season_no, episode, end = _layout_numbers(show, span, season)
+        placed.append(((season_no, episode), end, span, media))
     specs: dict[int, NfoSpec] = {}
     if emit_nfo and show is not None:
-        for season_no in sorted({season for (season, _), _, _ in placed}):
+        for season_no in sorted({season for (season, _), _, _, _ in placed}):
             overview = seasonmap.season_overview(show, season_no)
             if overview is not None:
                 specs[season_no] = naming.season_spec(season_no, overview)
     elif show is None and emit_nfo:
         fallback = season if split and season is not None else 1
-        overview = seasonmap.observed_overview(fallback, [number for _, number in numbered])
+        overview = seasonmap.observed_overview(fallback, [span.start for _, span in numbered])
         specs = (
             {fallback: naming.season_spec(fallback, overview)}
             if overview is not None
@@ -258,7 +334,7 @@ def _anime_items(
         )
     else:
         specs = {}
-    for (season_no, episode), _number, media in placed:
+    for (season_no, episode), end, _span, media in placed:
         layout = naming.episode_layout(
             "anime",
             folder,
@@ -266,6 +342,7 @@ def _anime_items(
             episode,
             media.path.suffix.lower(),
             None,
+            episode_end=end,
             show_nfo=show_nfo,
             season_nfo=specs.get(season_no),
             emit_episode_nfo=emit_nfo,

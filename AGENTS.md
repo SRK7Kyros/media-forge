@@ -85,6 +85,12 @@ the source in place. **Never call, restore or re-implement that tool.**
   movie and collapsed its episodes onto a single target (the same shape as the
   2026-11-28 pass); fixed in `b48d72b`, pinned by
   `tests/test_streaming_community_absolutes.py::test_a_mixed_folder_of_both_name_orders_plans_every_episode`.
+  **A third shape names a run**: `- E0185-E0188 480p.mkv` is ONE episode covering
+  those labels (the downloader merges an arc), planned as `S01E185-E188` plus
+  `<episodenumberend>188</episodenumberend>` in its episode `.nfo`; the name is the
+  only carrier for a 3-digit start, the NFO for a 4-digit one (Jellyfin's
+  multi-episode path patterns stop at 3). Pinned by
+  `tests/test_streaming_community_multiepisode.py`.
   The old `animeunity` root at `D:\Shows` was removed on
   2026-11-28; the `animeunity` plugin stays for a tree of that shape. Clone root:
   `D:\Media\Jellyfin`.

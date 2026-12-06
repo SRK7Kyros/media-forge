@@ -289,6 +289,19 @@ default is TMDB's own seasons). That empty file matters: it displaces the
 `absolute` an earlier run wrote, and a leftover `tvshow.nfo` is never pruned
 while its folder still holds links.
 
+A file may also hold a **run of episodes**: the downloader merges a provider arc
+into one video and names the span (`Detective Conan (1996) - E0185-E0188
+480p.mkv`, 27 such files and 72 labels on 2026-12-06). That file is ONE episode
+covering those labels — it lands as `S01E185-E188` with
+`<episodenumberend>188</episodenumberend>` in its episode `.nfo`, which Jellyfin
+maps onto `IndexNumberEnd`. The NFO is not optional: every multi-episode pattern
+in Jellyfin 12.4's path parser caps the first label at three digits
+(`Emby.Naming`, `(?<epnumber>[0-9]{1,3})…(?<endingepnumber>[0-9]{1,3})`), so a
+span inside a show that passes 999 — Conan reaches 1282 — can only be stated
+there. The inner labels are not items of their own, and a run crossing a season
+boundary (none does today) stops at its season's last episode, because one item
+cannot span two seasons.
+
 Every season folder of an absolute-numbered anime also gets a `season.nfo`
 (root `<season>`, the season number plus a `<plot>`/`<overview>` pair stating
 that season's *true* episode range from the snapshot counts, e.g. S3 `78–91`).

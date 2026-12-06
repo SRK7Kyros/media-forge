@@ -198,3 +198,40 @@ def test_episode_layout_can_emit_the_episode_nfo() -> None:
     relative, spec = layout.nfos[0]
     assert relative == PurePath("One Piece (1999)", "Season 01", "One Piece (1999) - S01E700.nfo")
     assert dict(spec.elements) == {"season": "1", "episode": "700"}
+
+
+def test_episode_layout_names_a_run_and_states_its_end_in_the_nfo() -> None:
+    layout = episode_layout(
+        "anime",
+        "Detective Conan (1996)",
+        1,
+        185,
+        ".mkv",
+        None,
+        episode_end=188,
+        emit_episode_nfo=True,
+    )
+    assert layout.target.relative.name == "Detective Conan (1996) - S01E185-E188.mkv"
+    relative, spec = layout.nfos[0]
+    assert relative.name == "Detective Conan (1996) - S01E185-E188.nfo"
+    assert dict(spec.elements) == {
+        "season": "1",
+        "episode": "185",
+        "episodenumberend": "188",
+    }
+
+
+def test_episode_layout_carries_a_four_digit_run() -> None:
+    layout = episode_layout(
+        "anime",
+        "Detective Conan (1996)",
+        1,
+        1280,
+        ".mkv",
+        None,
+        episode_end=1282,
+        emit_episode_nfo=True,
+    )
+    assert layout.target.relative.name == "Detective Conan (1996) - S01E1280-E1282.mkv"
+    _, spec = layout.nfos[0]
+    assert dict(spec.elements)["episodenumberend"] == "1282"

@@ -45,11 +45,20 @@ def movie_spec(
     return NfoSpec(kind="movie", elements=tuple(elements))
 
 
-def episode_spec(season: int, episode: int) -> NfoSpec:
-    return NfoSpec(
-        kind="episode",
-        elements=(("season", str(season)), ("episode", str(episode))),
-    )
+def episode_spec(season: int, episode: int, episode_end: int | None = None) -> NfoSpec:
+    """The ``.nfo`` beside one episode: its numbers, plus a range's last label.
+
+    ``episodenumberend`` is what Jellyfin 12.4's ``EpisodeNfoParser`` maps onto
+    ``IndexNumberEnd`` (``MediaBrowser.XbmcMetadata`` reads the element and calls
+    ``set_IndexNumberEnd``; the installed binary carries both). It is the only
+    way to state a span whose first label has four digits, because every
+    multi-episode pattern in ``Emby.Naming``'s path parser caps the episode at
+    three (``[0-9]{1,3}``) - see ``tests/test_streaming_community_multiepisode``.
+    """
+    elements = [("season", str(season)), ("episode", str(episode))]
+    if episode_end is not None and episode_end > episode:
+        elements.append(("episodenumberend", str(episode_end)))
+    return NfoSpec(kind="episode", elements=tuple(elements))
 
 
 def season_spec(season: int, overview: str) -> NfoSpec:
@@ -123,6 +132,7 @@ def episode_layout(
     ext: str,
     match: FranchiseMatch | None,
     *,
+    episode_end: int | None = None,
     show_nfo: NfoSpec | None = None,
     season_nfo: NfoSpec | None = None,
     emit_episode_nfo: bool = False,
@@ -130,18 +140,28 @@ def episode_layout(
 ) -> Layout:
     """``Shows\\The Flash (2014)\\Season 01\\The Flash (2014) - S01E01.mkv``.
 
+    A file that holds a run of episodes keeps the run in its name
+    (``S01E185-E188``) and in its NFO (``episodenumberend``): Jellyfin reads both,
+    and only the NFO can carry a four-digit last label.
+
     An absolute-numbered anime episode also carries its season folder's
     ``season.nfo`` (the season's true episode range), which lands in the clone
     tree beside ``tvshow.nfo``.
     """
     component = sanitize.sanitize_component(folder)
     season_dir = f"Season {season:02d}"
-    filename = f"{component} - S{season:02d}E{episode:02d}{ext}"
+    label = f"S{season:02d}E{episode:02d}"
+    if episode_end is not None and episode_end > episode:
+        label += f"-E{episode_end:02d}"
+    filename = f"{component} - {label}{ext}"
     nfos: list[tuple[PurePath, NfoSpec]] = []
     if emit_episode_nfo:
         nfo_name = PurePath(filename).stem + ".nfo"
         nfos.append(
-            (PurePath(component, season_dir, nfo_name), episode_spec(season, episode))
+            (
+                PurePath(component, season_dir, nfo_name),
+                episode_spec(season, episode, episode_end),
+            )
         )
     if season_nfo is not None:
         nfos.append((PurePath(component, season_dir, "season.nfo"), season_nfo))
