@@ -14,6 +14,14 @@
       * every run is appended to job.log with the job's SHA256, so what ran is
         auditable after the fact.
 
+    The job runs in a CHILD powershell with its output redirected to files, never
+    as `& $job 2>&1 | ForEach-Object` under `$ErrorActionPreference = 'Stop'`:
+    PowerShell 5.1 turns each stderr line of a native child into an ErrorRecord,
+    the first one throws, the pipe closes and a job that already succeeded is
+    logged `failed` (measured 2026-12-06: a completed `mediaforge sync` - 43 links
+    created, exit 0 - plus one INFO line on stderr). The child's own exit code is
+    the verdict, and stderr is appended to the log as plain text.
+
     Anyone who can write job.ps1 gets admin. That is the point and the price.
 #>
 [CmdletBinding()]
@@ -42,9 +50,19 @@ $header = "$(Get-Date -Format o) job $hash starting (user=$env:USERNAME elevated
 Add-Content -LiteralPath $log -Value $header
 
 $failed = $false
+$stdout = Join-Path $AdminRoot 'job.out'
+$stderr = Join-Path $AdminRoot 'job.err'
+$powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 try {
-    & $job 2>&1 | ForEach-Object { Add-Content -LiteralPath $log -Value $_ }
-    if ($LASTEXITCODE) { $failed = $true }
+    $child = Start-Process -FilePath $powershell -NoNewWindow -PassThru -Wait -ArgumentList @(
+        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $job
+    ) -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+    foreach ($file in @($stdout, $stderr)) {
+        if (Test-Path -LiteralPath $file) {
+            Get-Content -LiteralPath $file | ForEach-Object { Add-Content -LiteralPath $log -Value $_ }
+        }
+    }
+    if ($child.ExitCode -ne 0) { $failed = $true }
 }
 catch {
     $failed = $true
@@ -52,6 +70,7 @@ catch {
 }
 finally {
     Remove-Item -LiteralPath $job -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $stdout, $stderr -Force -ErrorAction SilentlyContinue
     $verdict = if ($failed) { 'failed' } else { 'ok' }
     Add-Content -LiteralPath $log -Value "$(Get-Date -Format o) job $hash $verdict"
 }
