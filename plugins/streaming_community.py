@@ -63,6 +63,18 @@ ABSOLUTE_EPISODE = re.compile(
     r"\s+-\s+E(?P<start>\d{1,4})(?:-E?(?P<end>\d{1,4}))?(?:\s+\d{3,4}[pi])?$",
     re.IGNORECASE,
 )
+# A between-episodes special, which the downloader labels ``SP01`` (its
+# ``plugins/animeunity.py`` files an entry the site numbers ``13.5`` that way).
+# It is NOT an episode and must not be matched by ABSOLUTE_EPISODE: the two
+# shows that carry one (Solo Leveling, Fairy Tail: 100 Years Quest) file it on
+# TMDb as their season-0 episode 1, so it belongs in ``Season 00`` - where the
+# Jellyfin Season 0 folder is the only placement measured to keep it at all
+# (a ``S01E13.5`` name is dropped by the scanner outright, and ``13.5`` in an
+# .nfo is truncated to 13, colliding with the real episode 13).
+SPECIAL_EPISODE = re.compile(
+    r"\s+-\s+SP(?P<index>\d{1,2})(?:\s+\d{3,4}[pi])?$",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +107,15 @@ def _episode_span(name: str) -> EpisodeSpan | None:
     start = int(match.group("start"))
     end = int(match.group("end")) if match.group("end") else None
     return EpisodeSpan(start, end if end is not None and end > start else None)
+
+
+def _special_index(name: str) -> int | None:
+    """``"... - SP01 1080p.mkv"`` → ``1``; a numbered episode or a movie → ``None``."""
+    match = SPECIAL_EPISODE.search(Path(name).stem)
+    if match is None:
+        return None
+    index = int(match.group("index"))
+    return index if index >= 1 else None
 
 
 def detect(ctx: DetectContext) -> Detected:
@@ -177,9 +198,14 @@ def plan(ctx: PlanContext):
         episodes = [(m, parse.parse_season_episode(m.path.name)) for m in files]
         shows = [(m, ref) for m, ref in episodes if ref is not None]
         numbered: list[tuple] = []
+        specials: list[tuple] = []
         movies = []
         for media, ref in episodes:
             if ref is not None:
+                continue
+            special = _special_index(media.path.name)
+            if special is not None:
+                specials.append((media, special))
                 continue
             span = _episode_span(media.path.name)
             if span is None:
@@ -207,7 +233,7 @@ def plan(ctx: PlanContext):
                 )
                 yield _item(media, layout)
 
-        if numbered:
+        if numbered or specials:
             anime_title = (
                 parse.split_year(season_ref.anchor) if season_ref is not None else title_year
             )
@@ -218,6 +244,7 @@ def plan(ctx: PlanContext):
                 emit_nfo=emit_nfo,
                 sorttitle=sorttitle,
                 season=None if season_ref is None else season_ref.season,
+                specials=specials,
             )
 
         for media in movies:
@@ -291,6 +318,7 @@ def _anime_items(
     emit_nfo: bool,
     sorttitle: bool,
     season: int | None = None,
+    specials: list[tuple] = (),
 ):
     """Absolute episodes of one folder, laid out in the anime library.
 
@@ -299,6 +327,11 @@ def _anime_items(
     season comes from the folder name instead. A show the snapshot knows keeps the
     snapshot's answer, because there the numbering is global and the map is the
     only thing that can split it.
+
+    ``specials`` are the downloader's ``SPnn`` files. They are not episodes and
+    no season map has anything to say about them: each one is Jellyfin's
+    ``Season 00`` episode ``nn``, which is where a between-episodes extra belongs
+    and the only placement measured to keep it (2026-12-07).
     """
     show_title = parse.clean_show_title(title_year.base)
     folder = naming.clone_folder(show_title, title_year.year)
@@ -345,6 +378,19 @@ def _anime_items(
             episode_end=end,
             show_nfo=show_nfo,
             season_nfo=specs.get(season_no),
+            emit_episode_nfo=emit_nfo,
+            sorttitle=sorttitle,
+        )
+        yield _item(media, layout)
+    for media, index in specials:
+        layout = naming.episode_layout(
+            "anime",
+            folder,
+            0,
+            index,
+            media.path.suffix.lower(),
+            None,
+            show_nfo=show_nfo,
             emit_episode_nfo=emit_nfo,
             sorttitle=sorttitle,
         )
