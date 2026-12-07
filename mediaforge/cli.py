@@ -93,6 +93,7 @@ def _root_line(outcome: RootOutcome) -> str:
             "created",
             "repointed",
             "adopted",
+            "superseded",
             "pruned",
             "kept",
             "nfo_written",

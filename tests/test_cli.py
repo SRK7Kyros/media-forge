@@ -17,7 +17,7 @@ from mediaforge.cli import _cmd_daemon, build_parser, main
 from mediaforge.exitcodes import EXIT_CONFIG, EXIT_OK
 from mediaforge.state import SqliteStateStore
 
-from .conftest import Fixture, build_library, make_env, requires_symlinks
+from .conftest import Fixture, build_library, make_env, requires_symlinks, write
 
 
 def _use(monkeypatch: pytest.MonkeyPatch, library: Fixture) -> str:
@@ -101,6 +101,26 @@ def test_sync_full_reports_the_sweep_in_its_payload(tmp_path: Path, monkeypatch,
         "libraries": [],
         "paused_roots": [],
     }
+
+
+def test_a_superseded_duplicate_is_counted_in_the_summary_line(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """A pass that creates nothing must still say it dropped files.
+
+    ``MCU 3.05 - Thor - Ragnarok (2017)`` and ``Thor - Ragnarok (2017)`` are one
+    film in two source folders: the higher resolution is linked and the other is
+    superseded. The real run of 2026-12-07 read ``804 files  18 ops  ok`` with no
+    counts at all, because every count it did have was on this list.
+    """
+    library = build_library(tmp_path)
+    write(library.shows / "Iron Man (2008)" / "Iron Man (2008) 720p.mkv")
+    root = _use(monkeypatch, library)
+
+    assert main(["sync", "--root", root, "--dry-run"]) == EXIT_OK
+
+    out = capsys.readouterr().out
+    assert "superseded 1" in out
 
 
 def test_a_config_that_cannot_work_exits_two(monkeypatch, tmp_path: Path, capsys) -> None:
