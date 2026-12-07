@@ -107,6 +107,34 @@ Every other title's `tvshow.nfo` stays byte-identical: the pin is emitted by the
 gate, not unconditionally, because a library-wide tag change would refresh titles
 nobody asked about and make the change unattributable.
 
+## What a pin does, and how to undo it
+
+A pin **merges**, it does not label. Two source folders that resolve to one show
+become one show under two names: both tiles list the same season item ids, and a
+season container answers with both folders' files - season 4 of Haikyu!! reads 25
+episodes (13 from the first folder's `Season 04`, 12 from the part's), which is
+also TMDB's own count because the two folders are the two cours of that season.
+The two tiles therefore show one programme twice; a library with one tile per show
+needs the fold, not a tag.
+
+Undoing it is not an nfo edit. **A stored provider id is as sticky as a stored
+`DisplayOrder`**: removing `<tmdbid>` from `tvshow.nfo` and refreshing leaves
+`ProviderIds` exactly where they were (measured: 85 items, 4 seasons, unchanged).
+Unpinning means clearing the ids on the item -
+
+```
+POST /Items/{id}   with the item's own DTO and "ProviderIds": {}
+POST /Items/{id}/Refresh?metadataRefreshMode=FullRefresh
+```
+
+after which the part shows its 12 episodes and the mother's own season-4 container
+returns with its 13. Setting the ids back and refreshing restores the merge.
+Putting the folder in a **second library does not isolate it**: Jellyfin keys an
+item by its path, logs `Found duplicate path`, and the new library's only item is
+the already-existing season container, still holding both folders' 25. The
+measurements, the DTO and both nfo variants are in
+`C:\ProgramData\media-forge\proof\2026-12-07-haikyu-4p2\reversibility\`.
+
 ## The season folder a renumber empties
 
 Pruning was row-driven: it removed the files and season NFOs the database claimed
