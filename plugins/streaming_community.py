@@ -378,7 +378,7 @@ def _anime_items(
                 display_order="aired",
                 sorttitle=sorttitle,
                 empty=True,
-                tmdb=record.tmdb,
+                tmdb=record.pinned_tmdb,
             )
             if emit_nfo
             else None

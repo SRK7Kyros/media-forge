@@ -239,7 +239,7 @@ def plan(ctx: PlanContext):
                 ),
                 sorttitle=sorttitle,
                 empty=show is not None or split,
-                tmdb=None if record is None else record.tmdb,
+                tmdb=None if record is None else record.pinned_tmdb,
             )
         placed: list[tuple[tuple[int, int], int | None, object]] = []
         numbered: list[tuple[tuple[int, int], int]] = []

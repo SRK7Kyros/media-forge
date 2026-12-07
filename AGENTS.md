@@ -84,18 +84,25 @@ the source in place. **Never call, restore or re-implement that tool.**
   never from its name** (`mediaforge/naming/derived.py`, `docs/derived-layouts.md`):
   `base` is how many of the show's episodes aired before its first file, the
   provider's season sizes turn that position into `(season, episode)`, and the
-  record branch also pins `<tmdbid>` and `<displayorder>aired</displayorder>` in
-  `tvshow.nfo`. It exists because the fold above restarts `Jujutsu Kaisen 2` at
-  `S02E01` when TMDB files that series inside season 1 (`S01E25`-`S01E47`). A
-  folder with no record keeps the old behaviour on purpose - One Piece's 796
-  absolute-numbered episodes must not be re-split to match prose. Proved on one
-  title first with `plan --only`/`sync --only` (a scoped run plans that folder
-  alone, reports the others `unchanged`, requests no library refresh); artefacts in
-  `C:\ProgramData\media-forge\proof\2026-12-07-haikyu-4p2\`. **Pinning a folder to
-  its show merges it**: two folders of one show become one show under two names
-  sharing the same season item ids and episode files, and the only way back is to
-  clear the item's stored `ProviderIds` - deleting `<tmdbid>` from the nfo changes
-  nothing, because a stored id is as sticky as a stored `DisplayOrder`.
+  record branch states `<displayorder>aired</displayorder>` in `tvshow.nfo`. It
+  exists because the fold above restarts `Jujutsu Kaisen 2` at `S02E01` when TMDB
+  files that series inside season 1 (`S01E25`-`S01E47`). A folder with no record
+  keeps the old behaviour on purpose - One Piece's 796 absolute-numbered episodes
+  must not be re-split to match prose. Proved on one title first with
+  `plan --only`/`sync --only` (a scoped run plans that folder alone, reports the
+  others `unchanged`, requests no library refresh); artefacts in
+  `C:\ProgramData\media-forge\proof\2026-12-07-haikyu-4p2\`. **A pin is opt-in per
+  record and off by default**: `<tmdbid>` is emitted only for a record carrying
+  `"pin": true`, because **pinning a folder to its show merges it** - two folders
+  of one show become one show under two names sharing the same season item ids and
+  episode files, and the only way back is to clear the item's stored `ProviderIds`
+  (deleting `<tmdbid>` from the nfo changes nothing: a stored id is as sticky as a
+  stored `DisplayOrder`). A derived folder without the flag renumbers and stays its
+  own tile, which is what "keep the folders, blank tiles" needs; pinning only the
+  season-1 folder instead invents episodes for every later season. The guard is
+  proved on the file: two `sync --only` runs leave the nfo at sha256
+  `0a5ce611590aca7bf6152c857053224be7e1640de8442b6504d69a9db4daba27`, unchanged
+  mtime, and `tests/test_derived.py` holds those bytes.
   **Both name orders are read** - `<Folder> <res> - E001.mkv` and, since
   2026-12-05, `<Folder> - E001 1080p.mkv` - because the downloader moved the
   resolution behind the episode label and a half-migrated tree holds both at once.

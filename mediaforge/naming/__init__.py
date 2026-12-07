@@ -91,9 +91,12 @@ def tvshow_spec(
     only way to displace a ``displayorder`` an earlier run wrote.
 
     ``tmdb`` pins the series to one provider entry. It is emitted **only** by a
-    title whose season layout was derived (:mod:`mediaforge.naming.derived`), so
-    every other ``tvshow.nfo`` stays byte-identical - a library-wide tag change
-    would trigger a refresh nobody asked for and make the change unattributable.
+    title whose season layout was derived **and** whose record carries
+    ``"pin": true`` (:class:`mediaforge.naming.derived.DerivedRecord`), so every
+    other ``tvshow.nfo`` stays byte-identical - a library-wide tag change would
+    trigger a refresh nobody asked for and make the change unattributable, and a
+    pin merges every folder of that show into one series, which is a library
+    shape decision rather than part of a season layout.
     Jellyfin's XbmcMetadata reads a series' provider ids from ``<tmdbid>`` (its
     tvshow element list carries ``imdb_id``/``imdbid``/``tvdbid``/``tmdbid`` and
     no ``uniqueid``), so that is the element; the file is local metadata, which

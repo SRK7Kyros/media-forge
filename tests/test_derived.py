@@ -7,7 +7,7 @@ from pathlib import Path, PurePath
 
 import pytest
 
-from mediaforge import naming
+from mediaforge import naming, nfo
 from mediaforge.linker import Linker
 from mediaforge.models import MediaFile, NfoSpec, Op, PlannedItem, TargetPath
 from mediaforge.naming import derived
@@ -88,6 +88,7 @@ def test_a_window_past_the_last_listed_episode_is_refused() -> None:
         {"entries": [_entry(seasons=[[0, 10]])]},
         {"entries": [_entry(seasons=[[2, 10], [1, 10]])]},
         {"entries": [_entry(seasons=[[1, 10], [1, 10]])]},
+        {"entries": [_entry(pin="yes")]},
         {"entries": [_entry()] + [_entry()]},
     ],
 )
@@ -195,25 +196,59 @@ def test_a_partial_run_without_a_record_keeps_its_absolute_layout(
     assert items[0].target.relative.name.endswith("E385.mkv")
 
 
-def test_a_pinned_title_carries_the_series_id_and_an_others_does_not(
+def test_a_pinned_title_carries_the_series_id_only_when_the_record_approves_it(
     tmp_path: Path,
 ) -> None:
     folder = "Jujutsu Kaisen 2 (2023)"
-    options = {
-        "MF_ANIME_DERIVED": _derived_file(
-            tmp_path, _entry(folder=folder, tmdb=95479, base=24, files=2)
-        )
-    }
-    pinned = _plan(options, _episodes(folder, 2))[0]
-    show_nfo = next(spec for path, spec in pinned.nfos if path.name == "tvshow.nfo")
-    assert dict(show_nfo.elements) == {"tmdbid": "95479", "displayorder": "aired"}
+    plain = _derived_file(
+        tmp_path, _entry(folder=folder, tmdb=95479, base=24, files=2)
+    )
+    unpinned = next(
+        spec
+        for path, spec in _plan(
+            {"MF_ANIME_DERIVED": plain}, _episodes(folder, 2)
+        )[0].nfos
+        if path.name == "tvshow.nfo"
+    )
+    assert dict(unpinned.elements) == {"displayorder": "aired"}
 
-    plain = naming.tvshow_spec(
+    approved = _derived_file(
+        tmp_path, _entry(folder=folder, tmdb=95479, base=24, files=2, pin=True)
+    )
+    pinned = next(
+        spec
+        for path, spec in _plan(
+            {"MF_ANIME_DERIVED": approved}, _episodes(folder, 2)
+        )[0].nfos
+        if path.name == "tvshow.nfo"
+    )
+    assert dict(pinned.elements) == {"tmdbid": "95479", "displayorder": "aired"}
+
+    bare = naming.tvshow_spec(
         None, display_order="absolute", sorttitle=True, empty=False
     )
-    assert plain is not None
-    assert dict(plain.elements) == {"displayorder": "absolute"}
+    assert bare is not None
+    assert dict(bare.elements) == {"displayorder": "absolute"}
     assert naming.tvshow_spec(None, display_order=None, sorttitle=True) is None
+
+
+#: The exact bytes a sync leaves for an unpinned derived title - the file itself,
+#: not the plan's opinion of it. ``D:\Media\Jellyfin\Anime\Haikyu!! 4 Part 2
+#: (2020)\tvshow.nfo`` measured 2026-12-07 after the guard run.
+UNPINNED_TVSHOW = (
+    b'<?xml version="1.0" encoding="utf-8"?>\n<tvshow>\n'
+    b"  <displayorder>aired</displayorder>\n</tvshow>\n"
+)
+
+
+def test_an_unpinned_derived_title_renders_the_exact_bytes_the_sync_leaves() -> None:
+    spec = naming.tvshow_spec(None, display_order="aired", sorttitle=True, empty=True)
+    assert spec is not None
+    assert nfo.render(spec) == UNPINNED_TVSHOW
+    assert (
+        nfo.digest(spec)
+        == "0a5ce611590aca7bf6152c857053224be7e1640de8442b6504d69a9db4daba27"
+    )
 
 
 def _item(folder: str, name: str, library: str = "anime") -> PlannedItem:
@@ -281,11 +316,13 @@ def test_the_pin_is_one_plain_element_jellyfin_reads() -> None:
     assert spec == NfoSpec(kind="tvshow", elements=(("tmdbid", "60863"),))
 
 
-def test_the_shipped_document_places_the_approved_title() -> None:
+def test_the_shipped_document_places_the_derived_title_without_a_pin() -> None:
     records = derived.load(PLUGIN_DIR / "anime_derived.json")
     record = derived.find(records, "Haikyu!! 4 Part 2 (2020)")
     assert record is not None
     assert record.tmdb == 60863
+    assert record.pin is False
+    assert record.pinned_tmdb is None
     assert [record.place(index) for index in range(record.files)] == [
         (4, episode) for episode in range(14, 26)
     ]

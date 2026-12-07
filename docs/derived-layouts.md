@@ -109,13 +109,28 @@ nobody asked about and make the change unattributable.
 
 ## What a pin does, and how to undo it
 
+**The pin is opt-in per record and off by default.** A derived record states a
+season layout; merging a folder into its show is a separate decision, so
+`<tmdbid>` is emitted only when the record carries `"pin": true`
+(`DerivedRecord.pinned_tmdb`). The shipped Haikyu record has no flag, so a sync of
+it renumbers to `S04E14`-`E25` and leaves `tvshow.nfo` alone - the same shape
+"keep the folders, blank tiles" needs, which makes that option a flag rather than
+a rollback. The guard is proved by the file, not the plan: with the flag absent,
+two `sync --only "Haikyu!! 4 Part 2 (2020)" --apply` runs leave `tvshow.nfo` at
+sha256 `0a5ce611590aca7bf6152c857053224be7e1640de8442b6504d69a9db4daba27` and an
+unchanged mtime, and `tests/test_derived.py` asserts the rendered bytes and that
+digest.
+
 A pin **merges**, it does not label. Two source folders that resolve to one show
 become one show under two names: both tiles list the same season item ids, and a
 season container answers with both folders' files - season 4 of Haikyu!! reads 25
 episodes (13 from the first folder's `Season 04`, 12 from the part's), which is
 also TMDB's own count because the two folders are the two cours of that season.
 The two tiles therefore show one programme twice; a library with one tile per show
-needs the fold, not a tag.
+needs the fold, not a tag. Pinning only the folder that owns season 1 is worse
+than a blank tile: the show's later seasons then answer the provider's count, so
+every part episode becomes an **invented episode** - a row with a title, a plot
+and no file.
 
 Undoing it is not an nfo edit. **A stored provider id is as sticky as a stored
 `DisplayOrder`**: removing `<tmdbid>` from `tvshow.nfo` and refreshing leaves

@@ -19,6 +19,11 @@ must be deterministic, so ``plugins/anime_derived.json`` records the derivation
 and the date it was taken.  A folder with no record keeps today's behaviour,
 which is what leaves a partial run (One Piece holds E0385-E1180) untouched.
 
+A record may also carry ``"pin": true``, and only then does the folder's
+``tvshow.nfo`` state the provider id.  The flag is off by default because a pin
+merges every folder of that show into one series, which is a library shape
+decision rather than a consequence of a better season layout.
+
 Placement is by *position* - the n-th ordinary file of a folder, counted in
 label order - because a folder the provider split off restarts its labels at 1
 while the numbering it belongs to does not.
@@ -48,11 +53,28 @@ class DerivedRecord:
     seasons: tuple[tuple[int, int], ...]
     files: int
     specials: tuple[str, ...] = ()
+    pin: bool = False
 
     @property
     def count(self) -> int:
         """Files the window covers, ignoring the folder's specials."""
         return self.files
+
+    @property
+    def pinned_tmdb(self) -> int | None:
+        """The id a ``tvshow.nfo`` may state, or ``None``: a pin is opt-in.
+
+        A pin does not label a folder, it **merges** it: two folders of one show
+        become one show under two names, sharing the same season item ids and
+        episode files (measured on Haikyu!! 4 Part 2, 2026-12-07). Taking it back
+        is not an nfo edit either - a stored provider id is as sticky as a stored
+        ``DisplayOrder``, so the item's ``ProviderIds`` must be cleared. Deriving
+        a layout and merging a library are different decisions, so the id is
+        emitted only for a record carrying an explicit ``"pin": true``; a derived
+        folder without it gets true numbers and no pin, which is also the shape
+        when folders are kept apart on purpose.
+        """
+        return self.tmdb if self.pin else None
 
     @property
     def end(self) -> int:
@@ -122,6 +144,9 @@ def _record(raw: object, where: str) -> DerivedRecord:
     specials = raw.get("specials") or []
     if not isinstance(specials, list) or not all(isinstance(s, str) for s in specials):
         raise DerivedError(f"{where}: 'specials' must be a list of names")
+    pin = raw.get("pin", False)
+    if not isinstance(pin, bool):
+        raise DerivedError(f"{where}: 'pin' must be true or false")
     record = DerivedRecord(
         folder=folder.strip(),
         tmdb=tmdb,
@@ -129,6 +154,7 @@ def _record(raw: object, where: str) -> DerivedRecord:
         seasons=seasons,
         files=files,
         specials=tuple(specials),
+        pin=pin,
     )
     if record.place(files - 1) is None:
         raise DerivedError(
