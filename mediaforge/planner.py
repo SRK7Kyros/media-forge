@@ -7,7 +7,7 @@ ways, and each disagreement has exactly one operation.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -187,6 +187,7 @@ class Planner:
                 protected=protected,
             )
         )
+        ops.extend(self._orphan_season_ops(chosen.values(), set(nfo_writes)))
         ops.extend(
             Op("MKDIR", fsutil.normalise(path), None, ())
             for path in sorted(dirs_to_make, key=lambda p: (len(p.parts), str(p).lower()))
@@ -413,6 +414,60 @@ class Planner:
             current = current.parent
             if current == current.parent:
                 return
+
+    def _orphan_season_ops(
+        self, items: Iterable[PlannedItem], written_nfos: set[str]
+    ) -> list[Op]:
+        """A season a renumber emptied keeps nothing but its own ``season.nfo``.
+
+        Pruning follows the state rows, and a row names the folder its episode
+        lives in *now*, so a season whose last episode moved is never walked
+        again: its ``season.nfo`` survives, Jellyfin lists an empty season
+        beside the real one, and the directory can never be pruned because it
+        is not empty. Only a folder holding nothing but that file is touched -
+        a stray subtitle or poster keeps the whole season where it is.
+        """
+        titles: dict[str, str] = {}
+        for item in items:
+            parts = item.target.relative.parts
+            if parts:
+                root = self.library_root(item.target.library)
+                titles[fsutil.normalise(root / parts[0])] = item.target.library
+
+        ops: list[Op] = []
+        for title_key, library in sorted(titles.items()):
+            title = Path(title_key)
+            if not fsutil.is_dir(title):
+                continue
+            try:
+                seasons = sorted(entry for entry in title.iterdir() if entry.is_dir())
+            except OSError:
+                continue
+            for season in seasons:
+                marker = season / "season.nfo"
+                marker_key = fsutil.normalise(marker)
+                if marker_key in written_nfos or not fsutil.is_file(marker):
+                    continue
+                try:
+                    leftovers = [e for e in season.iterdir() if e.name != "season.nfo"]
+                except OSError:
+                    continue
+                if leftovers:
+                    continue
+                ops.append(
+                    Op(
+                        "FILE_PRUNE",
+                        marker_key,
+                        None,
+                        (
+                            ("reason", "season emptied"),
+                            ("expected_ino", ""),
+                            ("library", library),
+                        ),
+                    )
+                )
+                ops.append(Op("DIR_PRUNE", fsutil.normalise(season), None, ()))
+        return ops
 
     def _prune_op(
         self, path: Path, reason: str, row: LinkRecord, report: PlanReport

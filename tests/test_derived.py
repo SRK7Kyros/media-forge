@@ -1,0 +1,327 @@
+"""A season layout derived from a title's relations, not from its folder name."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path, PurePath
+
+import pytest
+
+from mediaforge import naming
+from mediaforge.linker import Linker
+from mediaforge.models import MediaFile, NfoSpec, Op, PlannedItem, TargetPath
+from mediaforge.naming import derived
+from mediaforge.pipeline import Pipeline, _scope_plan
+from mediaforge.planner import PlanReport
+from mediaforge.plugin_api import PlanContext
+from mediaforge.plugin_loader import load_plugins
+from mediaforge.state import SqliteStateStore
+
+from .conftest import PLUGIN_DIR
+
+
+def _document(*entries: dict) -> dict:
+    return {"entries": list(entries), "version": 1}
+
+
+def _entry(**overrides: object) -> dict:
+    entry = {
+        "folder": "Show 2 (2023)",
+        "tmdb": 95479,
+        "base": 24,
+        "files": 23,
+        "seasons": [[1, 47]],
+        "specials": [],
+    }
+    entry.update(overrides)
+    return entry
+
+
+def _records(*entries: dict) -> dict[str, derived.DerivedRecord]:
+    return derived.parse(_document(*entries))
+
+
+def test_positions_walk_the_seasons_by_their_counts() -> None:
+    record = _records(_entry(base=0, files=6, seasons=[[1, 4], [2, 3]]))["Show 2 (2023)"]
+    assert [record.place(index) for index in range(6)] == [
+        (1, 1),
+        (1, 2),
+        (1, 3),
+        (1, 4),
+        (2, 1),
+        (2, 2),
+    ]
+    assert record.place(6) is None
+    assert record.season_range(2) == (1, 2, 2)
+
+
+def test_a_window_that_starts_mid_season_continues_its_numbering() -> None:
+    record = _records(_entry(base=24))["Show 2 (2023)"]
+    assert record.place(0) == (1, 25)
+    assert record.place(22) == (1, 47)
+    assert record.place(23) is None
+
+
+def test_the_season_nfo_range_comes_from_the_positions() -> None:
+    record = _records(_entry(base=12, files=4, seasons=[[1, 24], [2, 12]]))[
+        "Show 2 (2023)"
+    ]
+    assert record.season_range(1) == (13, 16, 4)
+    assert record.season_range(2) is None
+
+
+def test_a_window_past_the_last_listed_episode_is_refused() -> None:
+    with pytest.raises(derived.DerivedError, match="run past"):
+        _records(_entry(files=24))
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        [],
+        {"entries": {}},
+        {"entries": [_entry(folder="")]},
+        {"entries": [_entry(tmdb=0)]},
+        {"entries": [_entry(base=-1)]},
+        {"entries": [_entry(files=0)]},
+        {"entries": [_entry(seasons=[])]},
+        {"entries": [_entry(seasons=[[0, 10]])]},
+        {"entries": [_entry(seasons=[[2, 10], [1, 10]])]},
+        {"entries": [_entry(seasons=[[1, 10], [1, 10]])]},
+        {"entries": [_entry()] + [_entry()]},
+    ],
+)
+def test_a_contradictory_document_is_refused(document: object) -> None:
+    with pytest.raises(derived.DerivedError):
+        derived.parse(document)
+
+
+def test_a_missing_file_and_an_unset_path_derive_nothing(tmp_path: Path) -> None:
+    assert derived.load(tmp_path / "absent.json") == {}
+    assert derived.load(None) == {}
+
+
+def test_a_broken_file_is_refused_with_the_file_name(tmp_path: Path) -> None:
+    path = tmp_path / "anime_derived.json"
+    path.write_text("{not json", encoding="utf-8")
+    with pytest.raises(derived.DerivedError, match="anime_derived.json"):
+        derived.load(path)
+
+
+def test_a_folder_is_found_ignoring_case_and_spacing() -> None:
+    records = _records(_entry(folder="Haikyu!!  4  Part 2 (2020)"))
+    assert derived.find(records, "haikyu!! 4 part 2 (2020)") is not None
+    assert derived.find(records, "Haikyu!! (2014)") is None
+
+
+def _media(folder: str, name: str, ino: int) -> MediaFile:
+    return MediaFile(
+        path=Path(folder) / name,
+        relpath=PurePath(folder, name),
+        size=4096,
+        mtime_ns=0,
+        dev=1,
+        ino=ino,
+        root_id="anime",
+    )
+
+
+def _plan(options: dict[str, str], files: tuple[MediaFile, ...]):
+    plugin = next(
+        entry for entry in load_plugins(PLUGIN_DIR) if entry.plugin_id == "streaming_community"
+    )
+    assert plugin.ok, plugin.error
+    ctx = PlanContext(
+        root_id="anime",
+        root_path=Path("D:/Shows/animeunity"),
+        files=files,
+        dirs=(),
+        options=options,
+    )
+    return list(plugin.module.plan(ctx))
+
+
+def _episodes(folder: str, count: int) -> tuple[MediaFile, ...]:
+    return tuple(
+        _media(folder, f"{folder} - E{number:02d} 1080p.mkv", number)
+        for number in range(1, count + 1)
+    )
+
+
+def _derived_file(tmp_path: Path, *entries: dict) -> str:
+    path = tmp_path / "anime_derived.json"
+    path.write_text(json.dumps(_document(*entries)), encoding="utf-8")
+    return str(path)
+
+
+def test_a_derived_folder_is_numbered_from_its_window_not_its_ordinal(
+    tmp_path: Path,
+) -> None:
+    folder = "Jujutsu Kaisen 2 (2023)"
+    options = {"MF_ANIME_DERIVED": _derived_file(tmp_path, _entry(folder=folder))}
+    items = _plan(options, _episodes(folder, 23))
+    assert items[0].target.relative == PurePath(folder) / "Season 01" / (
+        "Jujutsu Kaisen 2 (2023) - S01E25.mkv"
+    )
+    assert items[-1].target.relative == PurePath(folder) / "Season 01" / (
+        "Jujutsu Kaisen 2 (2023) - S01E47.mkv"
+    )
+
+
+def test_without_a_record_the_folder_ordinal_still_decides() -> None:
+    folder = "Jujutsu Kaisen 2 (2023)"
+    files = _episodes(folder, 2) + _episodes("Jujutsu Kaisen (2020)", 2)
+    names = sorted(item.target.relative.name for item in _plan({}, files))
+    assert names == [
+        "Jujutsu Kaisen (2020) - S01E01.mkv",
+        "Jujutsu Kaisen (2020) - S01E02.mkv",
+        "Jujutsu Kaisen (2020) - S02E01.mkv",
+        "Jujutsu Kaisen (2020) - S02E02.mkv",
+    ]
+
+
+def test_a_partial_run_without_a_record_keeps_its_absolute_layout(
+    tmp_path: Path,
+) -> None:
+    folder = "One Piece (ITA) (1999)"
+    options = {
+        "MF_ANIME_DERIVED": _derived_file(tmp_path, _entry(folder="Nana (2006)")),
+    }
+    media = _media(folder, f"{folder} - E0385 1080p.mkv", 385)
+    items = _plan(options, (media,))
+    show_nfo = next(spec for path, spec in items[0].nfos if path.name == "tvshow.nfo")
+    assert "tmdbid" not in dict(show_nfo.elements)
+    assert items[0].target.relative.parts[0] == "One Piece (1999)"
+    assert items[0].target.relative.name.endswith("E385.mkv")
+
+
+def test_a_pinned_title_carries_the_series_id_and_an_others_does_not(
+    tmp_path: Path,
+) -> None:
+    folder = "Jujutsu Kaisen 2 (2023)"
+    options = {
+        "MF_ANIME_DERIVED": _derived_file(
+            tmp_path, _entry(folder=folder, tmdb=95479, base=24, files=2)
+        )
+    }
+    pinned = _plan(options, _episodes(folder, 2))[0]
+    show_nfo = next(spec for path, spec in pinned.nfos if path.name == "tvshow.nfo")
+    assert dict(show_nfo.elements) == {"tmdbid": "95479", "displayorder": "aired"}
+
+    plain = naming.tvshow_spec(
+        None, display_order="absolute", sorttitle=True, empty=False
+    )
+    assert plain is not None
+    assert dict(plain.elements) == {"displayorder": "absolute"}
+    assert naming.tvshow_spec(None, display_order=None, sorttitle=True) is None
+
+
+def _item(folder: str, name: str, library: str = "anime") -> PlannedItem:
+    media = _media(folder, name, 1)
+    return PlannedItem(
+        source=media,
+        target=TargetPath(library, PurePath(folder, "Season 01", name)),
+        nfos=(),
+        sort_title=None,
+        franchise=None,
+        order=None,
+        plugin_id="animeunity",
+    )
+
+
+def _op(kind: str, path: Path) -> Op:
+    return Op(kind, str(path))
+
+
+def test_a_scoped_plan_keeps_only_the_operations_inside_one_title(library) -> None:
+    settings = library.settings
+    anime_root = settings.clone_root / settings.library_dirs["anime"]
+    shows_root = settings.clone_root / settings.library_dirs["shows"]
+    title = anime_root / "Haikyu!! 4 Part 2 (2020)"
+    other = anime_root / "Demon Slayer (2019)"
+    plan = PlanReport(
+        ops=(
+            _op("MKDIR", anime_root),
+            _op("MKDIR", title / "Season 04"),
+            _op("LINK_CREATE", title / "Season 04" / "x.mkv"),
+            _op("NFO_WRITE", title / "tvshow.nfo"),
+            _op("LINK_CREATE", other / "Season 01" / "y.mkv"),
+            _op("NFO_WRITE", shows_root / "Diavoli (2020)" / "tvshow.nfo"),
+            _op("DIR_PRUNE", other / "Season 02"),
+        ),
+        items=(
+            _item("Haikyu!! 4 Part 2 (2020)", "x.mkv"),
+            _item("Demon Slayer (2019)", "y.mkv"),
+        ),
+        counts={"scanned": 40, "created": 2},
+    )
+
+    scoped, matched = _scope_plan(plan, "haikyu!! 4 part 2 (2020)", settings)
+
+    assert matched
+    assert scoped.errors == []
+    assert [op.kind for op in scoped.ops] == ["MKDIR", "MKDIR", "LINK_CREATE", "NFO_WRITE"]
+    assert scoped.counts == {"scanned": 40, "created": 1, "nfo_written": 1}
+
+
+def test_a_root_without_the_named_title_plans_no_writes(library) -> None:
+    plan = PlanReport(
+        ops=(_op("LINK_CREATE", Path("x")),),
+        items=(_item("Diavoli (2020)", "x.mkv", library="shows"),),
+        counts={"scanned": 1, "created": 1},
+    )
+    scoped, matched = _scope_plan(plan, "Haikyu!! 4 Part 2 (2020)", library.settings)
+    assert not matched
+    assert scoped.ops == ()
+    assert scoped.counts == {"scanned": 1}
+
+
+def test_the_pin_is_one_plain_element_jellyfin_reads() -> None:
+    spec = naming.tvshow_spec(None, display_order=None, sorttitle=True, tmdb=60863)
+    assert spec == NfoSpec(kind="tvshow", elements=(("tmdbid", "60863"),))
+
+
+def test_the_shipped_document_places_the_approved_title() -> None:
+    records = derived.load(PLUGIN_DIR / "anime_derived.json")
+    record = derived.find(records, "Haikyu!! 4 Part 2 (2020)")
+    assert record is not None
+    assert record.tmdb == 60863
+    assert [record.place(index) for index in range(record.files)] == [
+        (4, episode) for episode in range(14, 26)
+    ]
+
+
+def _dry_pipeline(library):
+    store = SqliteStateStore(library.state / "only.db")
+    return (
+        Pipeline(library.settings, store, Linker(), dry_run=True, plugins=library.plugins),
+        store,
+    )
+
+
+def test_only_plans_inside_the_named_title_and_nothing_in_another_root(library) -> None:
+    pipe, store = _dry_pipeline(library)
+    try:
+        report = pipe.sync(trigger="only", only="Diavoli (2020)")
+    finally:
+        store.close()
+
+    assert report.ok
+    by_root = {outcome.root_id: outcome for outcome in report.roots}
+    assert by_root["shows"].op_count > 0
+    assert by_root["anime"].op_count == 0
+    assert all(
+        "Diavoli (2020)" in op.target_path for op in by_root["shows"].plan.ops
+    )
+
+
+def test_a_mistyped_only_name_plans_nothing_and_says_so(library) -> None:
+    pipe, store = _dry_pipeline(library)
+    try:
+        report = pipe.sync(trigger="only", only="Diavoli")
+    finally:
+        store.close()
+
+    assert not report.ok
+    assert any("no title in any source root matches" in error for error in report.errors)
+    assert all(outcome.op_count == 0 for outcome in report.roots)

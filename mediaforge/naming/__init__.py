@@ -85,14 +85,27 @@ def tvshow_spec(
     display_order: str | None,
     sorttitle: bool,
     empty: bool = False,
+    tmdb: int | None = None,
 ) -> NfoSpec | None:
     """``empty`` asks for a ``tvshow.nfo`` that asserts nothing, which is the
-    only way to displace a ``displayorder`` an earlier run wrote."""
+    only way to displace a ``displayorder`` an earlier run wrote.
+
+    ``tmdb`` pins the series to one provider entry. It is emitted **only** by a
+    title whose season layout was derived (:mod:`mediaforge.naming.derived`), so
+    every other ``tvshow.nfo`` stays byte-identical - a library-wide tag change
+    would trigger a refresh nobody asked for and make the change unattributable.
+    Jellyfin's XbmcMetadata reads a series' provider ids from ``<tmdbid>`` (its
+    tvshow element list carries ``imdb_id``/``imdbid``/``tvdbid``/``tmdbid`` and
+    no ``uniqueid``), so that is the element; the file is local metadata, which
+    wins over the search that fails for these titles.
+    """
     elements: list[tuple[str, str]] = []
     if match is not None and sorttitle:
         elements.append(("sorttitle", franchise.sort_title(match)))
     if display_order:
         elements.append(("displayorder", display_order))
+    if tmdb is not None:
+        elements.append(("tmdbid", str(tmdb)))
     if not elements and not empty:
         return None
     return NfoSpec(kind="tvshow", elements=tuple(elements))

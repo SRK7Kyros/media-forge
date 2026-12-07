@@ -20,7 +20,7 @@ from pathlib import Path
 from . import fsutil, registry
 from .config import Settings
 from .linker import Linker
-from .models import PlannedItem, ScanResult
+from .models import Op, PlannedItem, ScanResult
 from .naming import parse
 from .planner import Planner, PlanReport
 from .plugin_api import DetectContext, PlanContext
@@ -43,6 +43,7 @@ class RootOutcome:
     plan: PlanReport | None = None
     result: RunResult | None = None
     unchanged: bool = False
+    scope_matched: bool | None = None
     error: str | None = None
 
     @property
@@ -141,20 +142,38 @@ class Pipeline:
         root_ids: tuple[str, ...] | None = None,
         trigger: str = "manual",
         scans: Mapping[str, ScanResult] | None = None,
+        only: str | None = None,
     ) -> SyncReport:
+        """One pass. ``only`` restricts the *write set* to one title folder.
+
+        The root is still scanned and planned in full, because the prune logic
+        decides what a title should hold from every source file and every
+        tracked row - narrowing the input would make a scoped pass read the rest
+        of the library as gone. Narrowing the operations is what keeps a
+        one-title run from touching anything else.
+        """
         report = SyncReport()
         wanted = set(root_ids) if root_ids else None
+        matched = not only
 
         for source in self.settings.sources:
             if wanted is not None and source.root_id not in wanted:
                 continue
             precomputed = scans.get(source.root_id) if scans else None
             outcome = self._run_root(
-                source.root_id, source.path, trigger, scan=precomputed
+                source.root_id, source.path, trigger, scan=precomputed, only=only
             )
             report.roots.append(outcome)
             if outcome.error:
                 report.errors.append(f"{outcome.root_id}: {outcome.error}")
+            matched = matched or bool(outcome.scope_matched)
+
+        if only and not matched:
+            report.errors.append(
+                f"--only {only!r}: no title in any source root matches that name, "
+                "so nothing was planned; check the folder name (it is the first "
+                "component of the destination, year included)"
+            )
 
         return report
 
@@ -165,6 +184,7 @@ class Pipeline:
         trigger: str,
         *,
         scan: ScanResult | None = None,
+        only: str | None = None,
     ) -> RootOutcome:
         outcome = RootOutcome(root_id)
         if scan is None:
@@ -233,6 +253,8 @@ class Pipeline:
             root_id=root_id, scan=scan, items=items, previous=previous
         )
         plan.errors.extend(type_errors)
+        if only:
+            plan, outcome.scope_matched = _scope_plan(plan, only, self.settings)
         outcome.plan = plan
 
         if not plan.ops and not plan.errors:
@@ -253,6 +275,68 @@ class Pipeline:
         outcome.result = reconciler.execute(root_id=root_id, plan=plan, trigger=trigger)
         self.store.record_scan(root_id, scan.signature, selection.plugin_id, int(self.clock()))
         return outcome
+
+
+def _scope_plan(
+    plan: PlanReport, only: str, settings: Settings
+) -> tuple[PlanReport, bool]:
+    """Keep the operations that live inside one title folder.
+
+    The title is matched against the *first* path component of a planned
+    destination (``Haikyu!! 4 Part 2 (2020)``), case- and space-insensitively,
+    so a provider folder that two entries share still names one title. The flag
+    says whether this root held the title at all: ``--only`` names one title
+    across the whole run, and a root without it must not be written to, nor
+    reported as a mistake.
+    """
+    wanted = " ".join(only.split()).casefold()
+    folders = {
+        item.target.relative.parts[0]
+        for item in plan.items
+        if item.target.relative.parts
+        and " ".join(item.target.relative.parts[0].split()).casefold() == wanted
+    }
+    if not folders:
+        plan.ops = ()
+        plan.counts = {"scanned": plan.counts.get("scanned", 0)}
+        return plan, False
+
+    prefix = list(
+        {
+            settings.clone_root / settings.library_dirs[item.target.library]
+            / item.target.relative.parts[0]
+            for item in plan.items
+            if item.target.relative.parts
+            and item.target.relative.parts[0] in folders
+        }
+    )
+    kept: list[Op] = []
+    for op in plan.ops:
+        path = Path(op.target_path)
+        inside = any(fsutil.is_within(path, root) for root in prefix)
+        # A directory the title needs may sit above it (the library folder
+        # itself); it is kept only for MKDIR, never for a link or a prune.
+        above = op.kind == "MKDIR" and any(fsutil.is_within(root, path) for root in prefix)
+        if inside or above:
+            kept.append(op)
+    plan.ops = tuple(kept)
+    plan.counts = {"scanned": plan.counts.get("scanned", 0)}
+    for op in kept:
+        counter = _OP_COUNTER.get(op.kind)
+        if counter is not None:
+            plan.counts[counter] = plan.counts.get(counter, 0) + 1
+    return plan, True
+
+
+_OP_COUNTER: dict[str, str] = {
+    "LINK_CREATE": "created",
+    "LINK_REPOINT": "repointed",
+    "LINK_ADOPT": "adopted",
+    "NFO_WRITE": "nfo_written",
+    "FILE_PRUNE": "pruned",
+    "DIR_PRUNE": "pruned",
+    "SKIP": "superseded",
+}
 
 
 def _resolve_plugin_dir(settings: Settings) -> Path:

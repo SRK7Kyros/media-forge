@@ -30,7 +30,7 @@ from pathlib import Path
 
 from mediaforge import naming
 from mediaforge.models import NfoSpec, PlannedItem
-from mediaforge.naming import franchise, parse, split_seasons
+from mediaforge.naming import derived, franchise, parse, split_seasons
 from mediaforge.naming import seasons as seasonmap
 from mediaforge.plugin_api import DetectContext, Detected, PlanContext, read_bool
 
@@ -44,6 +44,8 @@ default_library = "shows"
 
 #: The season snapshot ships beside the plugin; ``MF_SEASON_MAP`` overrides it.
 SEASON_MAP = Path(__file__).with_name("anime_seasons.json")
+#: The derived layouts ship beside the plugin too; ``MF_ANIME_DERIVED`` overrides.
+DERIVED_MAP = Path(__file__).with_name("anime_derived.json")
 
 YEAR_TAIL = re.compile(r"\(\d{4}\)\s*$")
 EPISODE_NAME = re.compile(r"S\d{1,2}\s*E\d{1,4}", re.IGNORECASE)
@@ -92,6 +94,17 @@ class EpisodeSpan:
 def _season_map_path(options: Mapping[str, str]) -> Path:
     configured = options.get("MF_SEASON_MAP", "").strip()
     return Path(configured).expanduser() if configured else SEASON_MAP
+
+
+def _derived_records(options: Mapping[str, str]) -> dict[str, derived.DerivedRecord]:
+    """The derived layouts this run may use; ``MF_ANIME_DERIVED`` names the file.
+
+    The shipped document is the default, like the season snapshot. A folder
+    absent from it keeps the name-ordinal layout - which is why a partial run
+    (One Piece holds E0385-E1180) is left exactly as it is.
+    """
+    configured = options.get("MF_ANIME_DERIVED", "").strip()
+    return derived.load(Path(configured).expanduser() if configured else DERIVED_MAP)
 
 
 def _episode_span(name: str) -> EpisodeSpan | None:
@@ -186,10 +199,12 @@ def plan(ctx: PlanContext):
     split_into_seasons = split_seasons.resolve(
         (name, len(files)) for name, files in by_dir.items()
     )
+    derived_records = _derived_records(ctx.options)
 
     for dir_name in sorted(by_dir):
         files = sorted(by_dir[dir_name], key=lambda m: m.path.name)
         season_ref = split_into_seasons.get(dir_name)
+        record = derived.find(derived_records, dir_name)
         title_year = parse.split_year(dir_name)
         match = franchise.resolve(title_year.base)
         clean = match.clean_title if match else title_year.base
@@ -245,6 +260,7 @@ def plan(ctx: PlanContext):
                 sorttitle=sorttitle,
                 season=None if season_ref is None else season_ref.season,
                 specials=specials,
+                record=record,
             )
 
         for media in movies:
@@ -319,6 +335,7 @@ def _anime_items(
     sorttitle: bool,
     season: int | None = None,
     specials: list[tuple] = (),
+    record: derived.DerivedRecord | None = None,
 ):
     """Absolute episodes of one folder, laid out in the anime library.
 
@@ -332,27 +349,93 @@ def _anime_items(
     no season map has anything to say about them: each one is Jellyfin's
     ``Season 00`` episode ``nn``, which is where a between-episodes extra belongs
     and the only placement measured to keep it (2026-12-07).
+
+    ``record`` is this folder's derived layout
+    (:mod:`mediaforge.naming.derived`): it states where the folder's window
+    *starts* in the show's flattened episode list, so the season and the numbers
+    come from the title's air dates instead of an ordinal in the folder name.
+    The folder name still decides the destination - two provider entries of one
+    show land in one folder - and a file labelled ``E00`` is not part of the
+    window, so it keeps its own label in the window's first season.
     """
     show_title = parse.clean_show_title(title_year.base)
     folder = naming.clone_folder(show_title, title_year.year)
-    show = seasonmap.find(map_entries, show_title, title_year.year)
-    split = show is None and season is not None
-    show_nfo = (
-        naming.tvshow_spec(
-            None,
-            display_order=None if show is not None or split else "absolute",
-            sorttitle=sorttitle,
-            empty=show is not None or split,
-        )
-        if emit_nfo
-        else None
+    show = (
+        None
+        if record is not None
+        else seasonmap.find(map_entries, show_title, title_year.year)
     )
+    split = record is None and show is None and season is not None
     placed: list[tuple[tuple[int, int], int | None, EpisodeSpan, object]] = []
-    for media, span in numbered:
-        season_no, episode, end = _layout_numbers(show, span, season)
-        placed.append(((season_no, episode), end, span, media))
+    if record is not None:
+        show_nfo = (
+            naming.tvshow_spec(
+                None,
+                # ``aired`` is stated because Jellyfin keeps a stored order when
+                # the element is absent, and the derived layout's real
+                # season/episode numbers replace the flat Season 01 ``absolute``
+                # described.
+                display_order="aired",
+                sorttitle=sorttitle,
+                empty=True,
+                tmdb=record.tmdb,
+            )
+            if emit_nfo
+            else None
+        )
+        ordinary = sorted(
+            ((media, span) for media, span in numbered if span.start >= 1),
+            key=lambda pair: pair[1].start,
+        )
+        for index, (media, span) in enumerate(ordinary):
+            spot = record.place(index)
+            if spot is None:
+                continue
+            season_no, episode = spot
+            end: int | None = None
+            if span.end is not None:
+                tail = record.place(index + (span.end - span.start))
+                if tail is not None and tail[0] == season_no:
+                    end = tail[1]
+            placed.append(((season_no, episode), end, span, media))
+        for media, span in numbered:
+            if span.start != 0:
+                continue
+            season_no, episode, end = _layout_numbers(None, span, season)
+            placed.append(((season_no, episode), end, span, media))
+    else:
+        show_nfo = (
+            naming.tvshow_spec(
+                None,
+                display_order=None if show is not None or split else "absolute",
+                sorttitle=sorttitle,
+                empty=show is not None or split,
+            )
+            if emit_nfo
+            else None
+        )
+        for media, span in numbered:
+            season_no, episode, end = _layout_numbers(show, span, season)
+            placed.append(((season_no, episode), end, span, media))
     specs: dict[int, NfoSpec] = {}
-    if emit_nfo and show is not None:
+    if emit_nfo and record is not None:
+        for season_no in sorted({number for (number, _episode), _, _, _ in placed}):
+            bounds = record.season_range(season_no)
+            if bounds is not None:
+                first, last, count = bounds
+                overview = seasonmap.overview_text(season_no, None, first, last, count)
+            else:
+                overview = seasonmap.observed_overview(
+                    season_no,
+                    [
+                        episode
+                        for (number, episode), _, _, _ in placed
+                        if number == season_no
+                    ],
+                )
+            if overview is not None:
+                specs[season_no] = naming.season_spec(season_no, overview)
+    elif emit_nfo and show is not None:
         for season_no in sorted({season for (season, _), _, _, _ in placed}):
             overview = seasonmap.season_overview(show, season_no)
             if overview is not None:

@@ -205,10 +205,18 @@ def _run_sync(
         )
         store.close()
         return EXIT_LOCKED
+    only = getattr(args, "only", None) or None
+    if only and full:
+        print(
+            "--only writes inside one title, so it cannot also run the "
+            "clone-tree sweep",
+            file=sys.stderr,
+        )
+        full = False
     try:
         pipeline = Pipeline(settings, store, Linker(settings.link_mode), dry_run=effective_dry_run)
         root_ids = tuple(args.source) if getattr(args, "source", None) else None
-        report = pipeline.sync(root_ids=root_ids, trigger=trigger)
+        report = pipeline.sync(root_ids=root_ids, trigger=trigger, only=only)
 
         lines = [
             f"media-forge {__version__}  {'dry run' if effective_dry_run else 'apply'}"
@@ -252,10 +260,15 @@ def _run_sync(
                 lines.append(f"  warning: {error}")
 
         refreshed = False
-        if not effective_dry_run:
+        if not effective_dry_run and not only:
             refreshed = _refresh_now(settings, store, logger)
         if refreshed:
             lines.append("jellyfin: refresh requested")
+        if only and not effective_dry_run:
+            lines.append(
+                "jellyfin: no library refresh requested (--only); refresh the "
+                "title's item instead"
+            )
 
         payload = _sync_payload(report, dry_run=effective_dry_run)
         if swept is not None:
@@ -859,6 +872,12 @@ def build_parser() -> argparse.ArgumentParser:
     plan = sub.add_parser("plan", help="print the full diff and write nothing")
     common(plan)
     plan.add_argument("--limit", type=int, default=40, help=argparse.SUPPRESS)
+    plan.add_argument(
+        "--only",
+        default=None,
+        metavar="TITLE",
+        help="consider one source folder only; nothing outside it is planned or pruned",
+    )
     plan.set_defaults(func=_cmd_plan)
 
     sync = sub.add_parser("sync", help="reconcile once")
@@ -872,6 +891,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="also run the clone-tree sweep, which repairs dangling links",
     )
     sync.add_argument("--trigger", default="manual", help=argparse.SUPPRESS)
+    sync.add_argument(
+        "--only",
+        default=None,
+        metavar="TITLE",
+        help="write inside one source folder only; nothing outside it is planned or pruned",
+    )
     sync.set_defaults(func=_cmd_sync)
 
     sweep = sub.add_parser("sweep", help="remove dangling entries once")

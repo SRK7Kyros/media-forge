@@ -51,8 +51,10 @@ the source in place. **Never call, restore or re-implement that tool.**
 | `mediaforge/jellyfin_audit.py` | Jellyfin's location list vs the clone root, and paths that no longer resolve |
 | `mediaforge/state.py` | SQLite: provenance, NFO hashes, run journal, lock |
 | `mediaforge/naming/seasons.py` | absolute episode numbers → a provider's season layout |
+| `mediaforge/naming/derived.py` | a folder's season/episode numbers from its derived record, never from its name (`docs/derived-layouts.md`) |
 | `plugins/*.py` | one module per source shape (`detect` + `plan`) |
 | `plugins/anime_seasons.json` | season-layout snapshots, one entry per mapped show |
+| `plugins/anime_derived.json` | derived layouts, one entry per source folder |
 | `service/*.ps1` | boot persistence via Task Scheduler |
 
 ## Conventions
@@ -78,6 +80,18 @@ the source in place. **Never call, restore or re-implement that tool.**
   season (`My Hero Academia`, `My Hero Academia 2`, …) folds those siblings onto
   one folder as seasons 1-N (`mediaforge/naming/split_seasons.py`; the rule and
   its catalogue measurement are in `README.md`, *Anime season layout*).
+  **A folder listed in `plugins/anime_derived.json` is numbered from its record,
+  never from its name** (`mediaforge/naming/derived.py`, `docs/derived-layouts.md`):
+  `base` is how many of the show's episodes aired before its first file, the
+  provider's season sizes turn that position into `(season, episode)`, and the
+  record branch also pins `<tmdbid>` and `<displayorder>aired</displayorder>` in
+  `tvshow.nfo`. It exists because the fold above restarts `Jujutsu Kaisen 2` at
+  `S02E01` when TMDB files that series inside season 1 (`S01E25`-`S01E47`). A
+  folder with no record keeps the old behaviour on purpose - One Piece's 796
+  absolute-numbered episodes must not be re-split to match prose. Proved on one
+  title first with `plan --only`/`sync --only` (a scoped run plans that folder
+  alone, reports the others `unchanged`, requests no library refresh); artefacts in
+  `C:\ProgramData\media-forge\proof\2026-12-07-haikyu-4p2\`.
   **Both name orders are read** - `<Folder> <res> - E001.mkv` and, since
   2026-12-05, `<Folder> - E001 1080p.mkv` - because the downloader moved the
   resolution behind the episode label and a half-migrated tree holds both at once.
@@ -128,10 +142,17 @@ the source in place. **Never call, restore or re-implement that tool.**
   2026-11-30 on `My Hero Academia`, whose split seasons made the same clear
   necessary). The valid values for the TMDB provider are
   `originalAirDate|absolute|dvd|digital|storyArc|production|tv`; empty = the
-  provider's own seasons. **Never write `aired`** — it is the episode NFO's
-  premiere-date element, not a display order. One Piece (series `864fc5f1…`) carried
-  `absolute` from the flat era and was cleared this way on 2026-11-12; its seasons are
-  now 49/55/47 episodes (TMDB arcs 17–19) with absolute episode numbers inside them.
+  provider's own seasons. **An absent element never clears it, a stated one is applied** — measured 2026-12-07 on `Haikyu!! 4 Part 2 (2020)`: a series NFO that omitted
+  `displayorder` left the stored `absolute` in place (`SeriesNfoProvider` ran, the
+  item kept it), and adding `<displayorder>aired</displayorder>` to the same file
+  flipped the item to `aired` with no API call - XbmcMetadata passes the token into
+  `VideoDisplayOrder`. Under `aired`, `S04E14` resolves to TMDB season 4 episode 14;
+  under the `absolute` it had, the same pair maps to the show's 14th episode overall,
+  so the NFO sets an order even though it cannot clear one. The API call stays the
+  tool for a title whose layout keeps absolute numbers. One Piece (series
+  `864fc5f1…`) carried `absolute` from the flat era and was cleared that way on
+  2026-11-12; its seasons are now
+  49/55/47 episodes (TMDB arcs 17–19) with absolute episode numbers inside them.
 - **Arc seasons arrive unnamed unless TMDb's `ImportSeasonName` is on.** The plugin
   ships it `false` (`Jellyfin.Plugin.Tmdb.xml`), so a mapped show reads "Season 17";
   `POST /Plugins/b8715ed1-6c47-4528-9ad3-f72deb539cd4/Configuration` with

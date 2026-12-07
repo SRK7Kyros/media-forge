@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "generated": "2026-12-07",
+  "generator": "MAL relations + TMDB air dates (media-forge docs/derived-layouts.md)",
+  "entries": [
+    {
+      "folder": "Haikyu!! 4 Part 2 (2020)",
+      "tmdb": 60863,
+      "base": 73,
+      "files": 12,
+      "seasons": [[1, 25], [2, 25], [3, 10], [4, 25]],
+      "specials": [],
+      "mal": 40776,
+      "root_mal": 20583,
+      "chain": [20583, 28891, 32935, 38883, 40776],
+      "first_episode": 14,
+      "last_episode": 25,
+      "mode": "relative",
+      "facts_source": "jikan-edge",
+      "facts_endpoint": "https://jikan.lucashdo.com/v1",
+      "facts_fetched_at": 1796667448
+    }
+  ]
+}
