@@ -177,6 +177,19 @@ class Planner:
                     )
                 )
 
+        # A folder every episode left is not a folder that keeps its NFOs. The
+        # moved-from parent counts as "still planned" only while another row
+        # remains in it (a partial renumber); when nothing does, its
+        # season.nfo/tvshow.nfo would outlive the move and keep an emptied tile
+        # alive in Jellyfin, so the folder-NFO walk must reach it.
+        moved_parents = {fsutil.normalise(Path(key).parent) for key in moved_from}
+        staying = {
+            fsutil.normalise(Path(row.target_path).parent)
+            for row in rows_by_source.values()
+            if fsutil.normalise(row.target_path) not in moved_from
+        }
+        planned_dirs -= moved_parents - staying
+
         ops.extend(
             self._prune_ops(
                 planned_targets,

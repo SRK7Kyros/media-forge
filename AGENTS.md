@@ -130,8 +130,11 @@ the source in place. **Never call, restore or re-implement that tool.**
   retries after its backoff.
 - **The 12 duplicate part tiles have a parked fold plan**: `docs/anime-fold-2026-12-08.md`
   and its CSV — seven shows, 426 clone links re-pointed, 12 tiles and 426 episode ids
-  recreated, 0 watched episodes and 0 IntroSkipper segments at stake on 2026-12-08.
-  Not applied: it needs a `merge_into` record plus a plan-equals-sync test first.
+  recreated, 0 watched episodes, but **405 Intro + 414 Outro segments** (426
+  re-analyses) at stake on 2026-12-08. The mechanism exists: `merge_into` on a
+  record in `plugins/anime_derived.json` plans a part folder into its mother's tile,
+  proved by a plan-equals-sync test, and `plan --only "Haikyu!! 4 Part 2"` returns the
+  52 ops without writing. **Still not applied** — Kyros releases that.
 
 ## Publishing
 

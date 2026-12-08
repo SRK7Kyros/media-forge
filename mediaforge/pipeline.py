@@ -284,17 +284,27 @@ def _scope_plan(
 
     The title is matched against the *first* path component of a planned
     destination (``Haikyu!! 4 Part 2 (2020)``), case- and space-insensitively,
-    so a provider folder that two entries share still names one title. The flag
+    so a provider folder that two entries share still names one title. It is also
+    matched against the **source** folder, because a folder a derived record
+    merges elsewhere (``merge_into``) plans into the other tile while still
+    naming its own files: ``--only`` on that source must keep its links and the
+    prunes of the destination they are leaving. The flag
     says whether this root held the title at all: ``--only`` names one title
     across the whole run, and a root without it must not be written to, nor
     reported as a mistake.
     """
-    wanted = " ".join(only.split()).casefold()
+    wanted = _scope_key(only)
     folders = {
         item.target.relative.parts[0]
         for item in plan.items
         if item.target.relative.parts
-        and " ".join(item.target.relative.parts[0].split()).casefold() == wanted
+        and (
+            _scope_names(item.target.relative.parts[0], wanted)
+            or (
+                item.source.relpath.parts
+                and _scope_names(item.source.relpath.parts[0], wanted)
+            )
+        )
     }
     if not folders:
         plan.ops = ()
@@ -314,10 +324,14 @@ def _scope_plan(
     for op in plan.ops:
         path = Path(op.target_path)
         inside = any(fsutil.is_within(path, root) for root in prefix)
+        # The folder a merged title wrote to before is still its old destination:
+        # the prunes that remove those links name it, not the new tile, so a
+        # scoped run keeps them or it leaves duplicates behind.
+        leaving = _inside_named_title(path, wanted, settings.clone_root)
         # A directory the title needs may sit above it (the library folder
         # itself); it is kept only for MKDIR, never for a link or a prune.
         above = op.kind == "MKDIR" and any(fsutil.is_within(root, path) for root in prefix)
-        if inside or above:
+        if inside or leaving or above:
             kept.append(op)
     plan.ops = tuple(kept)
     plan.counts = {"scanned": plan.counts.get("scanned", 0)}
@@ -326,6 +340,26 @@ def _scope_plan(
         if counter is not None:
             plan.counts[counter] = plan.counts.get(counter, 0) + 1
     return plan, True
+
+
+def _scope_key(name: str) -> str:
+    return " ".join(name.split()).casefold()
+
+
+def _scope_names(name: str, wanted: str) -> bool:
+    """``--only`` may omit the year: ``Haikyu!! 4 Part 2`` names ``… (2020)``."""
+    key = _scope_key(name)
+    return key == wanted or key.startswith(wanted + " (")
+
+
+def _inside_named_title(path: Path, wanted: str, clone_root: Path) -> bool:
+    """True for ``<clone>/<library>/<title>/…`` where ``title`` answers ``wanted``."""
+    root = fsutil.normalise(clone_root).lower().rstrip("\\")
+    child = fsutil.normalise(path).lower()
+    if not child.startswith(root + "\\"):
+        return False
+    parts = child[len(root) + 1 :].split("\\")
+    return len(parts) >= 2 and _scope_names(parts[1], wanted)
 
 
 _OP_COUNTER: dict[str, str] = {

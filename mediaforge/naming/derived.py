@@ -24,6 +24,14 @@ A record may also carry ``"pin": true``, and only then does the folder's
 merges every folder of that show into one series, which is a library shape
 decision rather than a consequence of a better season layout.
 
+A record may instead carry ``"merge_into"``, the sibling folder this one
+continues (``Haikyu!! 4 Part 2 (2020)`` continues ``Haikyu!! 4 (2020)``): its
+episodes are then planned into that folder's tile, which is how a provider that
+published one cour as its own entry stops being a second series.  It is a
+*path* statement like the pin is an id statement, so the two are mutually
+exclusive, and the named folder must exist in the same source root or the run
+is refused rather than guessed.
+
 Placement is by *position* - the n-th ordinary file of a folder, counted in
 label order - because a folder the provider split off restarts its labels at 1
 while the numbering it belongs to does not.
@@ -54,6 +62,7 @@ class DerivedRecord:
     files: int
     specials: tuple[str, ...] = ()
     pin: bool = False
+    merge_into: str | None = None
 
     @property
     def count(self) -> int:
@@ -109,6 +118,10 @@ def _int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _key(name: str) -> str:
+    return " ".join(name.split()).casefold()
+
+
 def parse(document: object, *, source: str = "<derived>") -> dict[str, DerivedRecord]:
     """Validate a derived document. Unknown keys are ignored."""
     if not isinstance(document, dict):
@@ -122,6 +135,13 @@ def parse(document: object, *, source: str = "<derived>") -> dict[str, DerivedRe
         if record.folder in records:
             raise DerivedError(f"{source}: {record.folder!r} is listed twice")
         records[record.folder] = record
+    for record in records.values():
+        mother = find(records, record.merge_into) if record.merge_into else None
+        if mother is not None and mother.tmdb != record.tmdb:
+            raise DerivedError(
+                f"{source}: {record.folder!r} merges into {mother.folder!r} but "
+                f"the two records name different shows ({record.tmdb} vs {mother.tmdb})"
+            )
     return records
 
 
@@ -147,6 +167,17 @@ def _record(raw: object, where: str) -> DerivedRecord:
     pin = raw.get("pin", False)
     if not isinstance(pin, bool):
         raise DerivedError(f"{where}: 'pin' must be true or false")
+    merge_into = raw.get("merge_into")
+    if merge_into is not None:
+        if not isinstance(merge_into, str) or not merge_into.strip():
+            raise DerivedError(f"{where}: 'merge_into' must be a non-empty string")
+        merge_into = merge_into.strip()
+        if _key(merge_into) == _key(folder):
+            raise DerivedError(f"{where}: 'merge_into' names the record's own folder")
+        if pin:
+            raise DerivedError(
+                f"{where}: 'pin' and 'merge_into' are two ways to merge one show; pick one"
+            )
     record = DerivedRecord(
         folder=folder.strip(),
         tmdb=tmdb,
@@ -155,6 +186,7 @@ def _record(raw: object, where: str) -> DerivedRecord:
         files=files,
         specials=tuple(specials),
         pin=pin,
+        merge_into=merge_into,
     )
     if record.place(files - 1) is None:
         raise DerivedError(
@@ -185,9 +217,9 @@ def _seasons(raw: object, where: str) -> tuple[tuple[int, int], ...]:
 
 def find(records: dict[str, DerivedRecord], folder: str) -> DerivedRecord | None:
     """The record for a source folder, ignoring case and surrounding space."""
-    wanted = " ".join(folder.split()).casefold()
+    wanted = _key(folder)
     for name, record in records.items():
-        if " ".join(name.split()).casefold() == wanted:
+        if _key(name) == wanted:
             return record
     return None
 

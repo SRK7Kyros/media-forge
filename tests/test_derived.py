@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path, PurePath
 
 import pytest
 
-from mediaforge import naming, nfo
+from mediaforge import fsutil, naming, nfo
+from mediaforge.config import load_settings
 from mediaforge.linker import Linker
 from mediaforge.models import MediaFile, NfoSpec, Op, PlannedItem, TargetPath
 from mediaforge.naming import derived
@@ -17,7 +19,7 @@ from mediaforge.plugin_api import PlanContext
 from mediaforge.plugin_loader import load_plugins
 from mediaforge.state import SqliteStateStore
 
-from .conftest import PLUGIN_DIR
+from .conftest import PLUGIN_DIR, Fixture, make_env, requires_symlinks, write
 
 
 def _document(*entries: dict) -> dict:
@@ -355,10 +357,171 @@ def test_only_plans_inside_the_named_title_and_nothing_in_another_root(library) 
 def test_a_mistyped_only_name_plans_nothing_and_says_so(library) -> None:
     pipe, store = _dry_pipeline(library)
     try:
-        report = pipe.sync(trigger="only", only="Diavoli")
+        report = pipe.sync(trigger="only", only="Diavolo")
     finally:
         store.close()
 
     assert not report.ok
     assert any("no title in any source root matches" in error for error in report.errors)
     assert all(outcome.op_count == 0 for outcome in report.roots)
+
+
+def test_only_may_name_the_title_without_its_year(library) -> None:
+    pipe, store = _dry_pipeline(library)
+    try:
+        report = pipe.sync(trigger="only", only="diavoli")
+    finally:
+        store.close()
+
+    by_root = {outcome.root_id: outcome for outcome in report.roots}
+    assert by_root["shows"].scope_matched
+    assert by_root["shows"].op_count > 0
+    assert by_root["anime"].op_count == 0
+
+
+HAIKYU_SEASONS = [[1, 25], [2, 25], [3, 10], [4, 25]]
+HAIKYU_PARTS = (
+    ("Haikyu!! (2014)", 3),
+    ("Haikyu!! 2 (2015)", 3),
+    ("Haikyu!! 3 (2016)", 3),
+    ("Haikyu!! 4 (2020)", 13),
+    ("Haikyu!! 4 Part 2 (2020)", 12),
+)
+
+
+def _haikyu_entry(**overrides: object) -> dict:
+    return _entry(
+        folder="Haikyu!! 4 Part 2 (2020)",
+        tmdb=60863,
+        base=73,
+        files=12,
+        seasons=HAIKYU_SEASONS,
+        **overrides,
+    )
+
+
+def _write_haikyu_tree(root: Path) -> None:
+    for folder, count in HAIKYU_PARTS:
+        for number in range(1, count + 1):
+            write(root / folder / f"{folder} - E{number:02d} 1080p.mkv")
+
+
+def _haikyu_library(tmp_path: Path, document: Path) -> Fixture:
+    anime = tmp_path / "source-anime"
+    _write_haikyu_tree(anime)
+    repo = tmp_path / "repo"
+    repo.mkdir(parents=True, exist_ok=True)
+    env = make_env(
+        tmp_path / "clone",
+        tmp_path / "state",
+        {"anime": anime},
+        MF_PLUGIN_OVERRIDE_ANIME="streaming_community",
+        MF_ANIME_DERIVED=str(document),
+    )
+    settings = load_settings(repo, environ=env)
+    return Fixture(settings, tmp_path / "source-shows", anime, tmp_path / "state")
+
+
+def _ops(report) -> list[tuple[str, str]]:
+    return [
+        (op.kind, fsutil.normalise(op.target_path))
+        for root in report.roots
+        for op in root.plan.ops
+    ]
+
+
+def test_a_merged_record_plans_its_episodes_into_the_mother_tile(tmp_path: Path) -> None:
+    options = {
+        "MF_ANIME_DERIVED": _derived_file(
+            tmp_path, _haikyu_entry(merge_into="Haikyu!! 4 (2020)")
+        )
+    }
+    files = tuple(
+        media for folder, count in HAIKYU_PARTS for media in _episodes(folder, count)
+    )
+
+    items = _plan(options, files)
+
+    part_two = [
+        item for item in items if item.source.relpath.parts[0] == "Haikyu!! 4 Part 2 (2020)"
+    ]
+    assert [item.target.relative for item in part_two] == [
+        PurePath("Haikyu!! (2014)", "Season 04", f"Haikyu!! (2014) - S04E{number:02d}.mkv")
+        for number in range(14, 26)
+    ]
+    assert {spec.kind for item in part_two for _path, spec in item.nfos} == {"episode"}
+    assert not any(
+        item.target.relative.parts[0] == "Haikyu!! 4 Part 2 (2020)" for item in items
+    )
+
+
+def test_a_merged_record_naming_no_sibling_is_refused(tmp_path: Path) -> None:
+    options = {
+        "MF_ANIME_DERIVED": _derived_file(tmp_path, _haikyu_entry(merge_into="Haikyu!! 9 (2030)"))
+    }
+    files = tuple(
+        media for folder, count in HAIKYU_PARTS for media in _episodes(folder, count)
+    )
+
+    with pytest.raises(ValueError, match="Haikyu!! 9"):
+        _plan(options, files)
+
+
+@requires_symlinks
+def test_a_scoped_plan_of_a_merged_record_is_what_the_sync_then_does(
+    tmp_path: Path,
+) -> None:
+    before = tmp_path / "before"
+    after = tmp_path / "after"
+    before.mkdir()
+    after.mkdir()
+    library = _haikyu_library(tmp_path, _derived_file(before, _haikyu_entry()))
+    store = SqliteStateStore(library.state / "mediaforge.db")
+    try:
+        first = Pipeline(
+            library.settings, store, Linker(), dry_run=False, plugins=library.plugins
+        ).sync()
+    finally:
+        store.close()
+
+    assert first.ok
+    anime_root = library.clone / library.settings.library_dirs["anime"]
+    old_tile = anime_root / "Haikyu!! 4 Part 2 (2020)"
+    assert len(list(old_tile.rglob("*.mkv"))) == 12
+
+    env = make_env(
+        library.clone,
+        library.state,
+        {"anime": library.anime},
+        MF_PLUGIN_OVERRIDE_ANIME="streaming_community",
+        MF_ANIME_DERIVED=_derived_file(
+            after, _haikyu_entry(merge_into="Haikyu!! 4 (2020)")
+        ),
+    )
+    merged = load_settings(library.settings.repo_root, environ=env)
+    store = SqliteStateStore(library.state / "mediaforge.db")
+    try:
+        planned = Pipeline(
+            merged, store, Linker(), dry_run=True, plugins=library.plugins
+        ).sync(root_ids=("anime",), only="Haikyu!! 4 Part 2")
+        applied = Pipeline(
+            merged, store, Linker(), dry_run=False, plugins=library.plugins
+        ).sync(root_ids=("anime",), only="Haikyu!! 4 Part 2")
+    finally:
+        store.close()
+
+    assert planned.ok, planned.errors
+    assert applied.ok, applied.errors
+    assert _ops(planned) == _ops(applied)
+    assert {op.kind for op in applied.roots[0].plan.ops} >= {"LINK_CREATE", "FILE_PRUNE"}
+
+    season = anime_root / "Haikyu!! (2014)" / "Season 04"
+    for number in range(14, 26):
+        target = season / f"Haikyu!! (2014) - S04E{number:02d}.mkv"
+        source = (
+            library.anime
+            / "Haikyu!! 4 Part 2 (2020)"
+            / f"Haikyu!! 4 Part 2 (2020) - E{number - 13:02d} 1080p.mkv"
+        )
+        assert fsutil.normalise(os.readlink(target)) == fsutil.normalise(source)
+    assert not old_tile.exists()

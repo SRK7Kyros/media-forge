@@ -1,7 +1,9 @@
 # One tile per anime: the fold plan (2026-12-08)
 
 Status: **plan only, not applied.** The clone tree is unchanged by this document.
-Stage 1 (posters and identity) is applied; this is stage 2 and waits for Kyros's go.
+Stage 1 (posters and identity) is applied. Stage 2's code path (`merge_into`) is
+implemented and its scoped Haikyu!! plan is measured below; the apply itself waits
+for Kyros's go.
 
 Companion data: `docs/anime-fold-plan-2026-12-08.csv` — one row per media file of
 the seven shows, 819 rows, with the current clone path, the target clone path,
@@ -96,50 +98,93 @@ part holds the other 12, and TMDB's season 4 has 25. Positions 61-73 are
 | `- E12 1080p.mkv` | 85 | `… - S04E25.mkv` |
 
 13 + 12 = 25 = TMDB season 4. The part record in `plugins/anime_derived.json`
-already encodes the same position (`base: 73`, `files: 12`, first 14, last 25,
-no pin); the fold replaces it with a merge, and the derived-numbers test
-(`tests/test_derived.py`) is what proves the numbering did not drift.
+carries that position (`base: 73`, `files: 12`, first 14, last 25, no pin) and now
+also `"merge_into": "Haikyu!! 4 (2020)"`, so the part is planned into the mother's
+tile instead of a tile of its own; the derived-numbers test in
+`tests/test_derived.py` is what proves the numbering did not drift.
 
 ## Measured cost of applying it
 
-Taken from the live server and the IntroSkipper database on 2026-12-08, before
-anything was applied:
+Read from the live server and both IntroSkipper stores on 2026-12-08, before
+anything was applied. **Corrected the same day**: the first `intro_presence.py`
+compared Jellyfin's 32-hex lowercase ids with the plugin's dashed uppercase GUIDs,
+matched nothing and reported "0 segments". It normalises the two forms now (`norm()`),
+and the work is real:
 
 - **426 episode items** lose their Jellyfin id (one per `relink` file); each is
   recreated under the mother's path on the next scan.
-- **12 series items and their season items** disappear (the part tiles).
+- **12 series items and their season items** disappear (the part tiles), together
+  with **174 episodes**: 157 of those carry an Intro and 165 an Outro. Per tile
+  (episodes / with Intro / with Outro): AoT 3 Part 2 10/8/9, AoT Final 16/16/16,
+  AoT Final Part 2 12/9/10, Demon Slayer Mugen Train 7/5/6, Entertainment District
+  11/9/10, Swordsmith Village 11/9/11, Hashira Training 8/6/8, Fairy Tail Final 51/51/50,
+  Haikyu!! 4 Part 2 12/12/11, JJK Culling Game 12/10/12, MHA Final 11/10/10,
+  Solo Leveling 2 13/12/12. The reader was re-run twelve minutes later and every
+  per-tile row came back identical (`tile_diff.py`, 0 tiles moved), so the store
+  was quiet at that point; re-run `intro_presence.py` immediately before any apply,
+  because the other session's write-back would land on these same rows.
 - **0 watched episodes**: none of the 426 has `Played` or a playback position
   (`watched-cost.json`; the reader is proved by 34 played movies in the same
   library).
-- **0 IntroSkipper segments**: the database holds 10 573 segments on 5 813
-  items and **none of the 5 127 anime episodes has a segment or an `AnalyzedItems`
-  row** (`intro_presence.py`). A fold therefore costs the intro work nothing —
-  but if another session starts analysing anime before the fold lands, those
-  segments go with the ids, so check again first.
+- **405 Intro + 414 Outro segments** sit on the 426 relinked episodes, and **all
+  426 are already analysed**: 5 453 Intro and 5 120 Outro rows over 5 911 items
+  (`jellyfin.db` `MediaSegments` `Type=5`/`Type=4`; the plugin's own
+  `Segments`/`AnalyzedItems` agrees — 10 573 segments, 11 822 analyses of 5 911
+  distinct items). Anime is analysed: 4 976 of its 5 127 episodes carry an Intro,
+  4 265 an Outro. The fold therefore queues **426 re-analyses** and loses 405
+  Intro + 414 Outro rows; no season-level state is lost (`SeasonStates` and
+  `DisabledItems` are empty).
+- The 12 tiles own 174 of those relinks; the other 252 are renumbers inside a
+  surviving tile — Fairy Tail 229 (228 with Intro) and Jujutsu Kaisen 23 (20) —
+  so they cost segment rows but do not remove a tile.
 - Nothing at the source: 6 093 manifest entries, `0` differences before and
   after the stage-1 work (`manifest.py`, sorted SHA-256
   `17EEEC02DE56AE3AD014D8560980D51FEDCA72A9388216D77674912D6DFEF09C`).
 
-## What "apply" needs in code
+## What "apply" needs in code — implemented, not run
 
-The fold is a target change, not a new operation kind. `mediaforge/naming` has to
-answer "this folder belongs to that mother" and emit the mother's path; the
-reconciler already treats one moved target as one `LINK_CREATE` plus one
-`FILE_PRUNE` under the same source key (see the AGENTS.md trap), so no new
-reconciler branch is expected — but the contract still applies: **a planner
-branch, the reconciler branch it exercises, and a test that observes both**, and
-`plan` must equal what `sync` then does.
+The fold is a target change, not a new operation kind. `mediaforge/naming` answers
+"this folder belongs to that mother" and emits the mother's path; the reconciler
+already treats one moved target as one `LINK_CREATE` plus one `FILE_PRUNE` under
+the same source key (see the AGENTS.md trap), so no new reconciler branch was
+needed. What was added:
 
-Suggested shape: a `merge_into` key on the record in
-`plugins/anime_derived.json` naming the mother folder, plus the season sizes
-already in the record; a folder without the key keeps today's behaviour, which
-is what leaves One Piece's 796 absolute-numbered files alone. Do not pin any
-part folder to the mother's TMDb id: a stored `ProviderId` merges two tiles by
-itself, duplicates the season and cannot be removed from the NFO afterwards
-(AGENTS.md, 2026-12-07).
+- **`merge_into` on a record in `plugins/anime_derived.json`** — for
+  `Haikyu!! 4 Part 2 (2020)` it names `Haikyu!! 4 (2020)`, the sibling it
+  continues. `derived._record` refuses it on the record's own folder, on a
+  record that also carries `pin` (two ways to merge one show, pick one), and on
+  two records naming different `tmdb` ids; the plugin refuses a name no title
+  folder in the same source root carries, rather than planning a tile that does
+  not exist. A folder without the key keeps today's behaviour, which is what
+  leaves One Piece's 796 absolute-numbered files alone.
+- The merged folder emits **no `tvshow.nfo` / `season.nfo`** of its own: the
+  folder that owns the tile writes them, and a second copy would be a race
+  decided by plan order. Episode NFOs are still written.
+- **`--only` also matches the source folder**, and a scoped run keeps the prunes
+  of the tile the folder is leaving (its first path component answers the name,
+  year optional), so `--only "Haikyu!! 4 Part 2"` moves and cleans up in one pass.
+- **`planner.build`** now stops treating a moved-from directory as "still
+  planned" when no row remains in it, so the emptied part tile's `tvshow.nfo`,
+  `season.nfo` and directories are pruned with it. Without that the tile stayed
+  behind as an empty series in Jellyfin — the exact outcome the fold exists to
+  remove.
+- `tests/test_derived.py::test_a_scoped_plan_of_a_merged_record_is_what_the_sync_then_does`
+  builds the five Haikyu!! folders on a real NTFS tree, syncs the part as its own
+  tile, then proves the scoped **plan equals the sync** and that every link points
+  at its part-2 source and the old tile is gone.
 
-A scoped first run is `plan --only` / `sync --only` on `Haikyu!! 4 Part 2`,
-which is the one show whose numbering is already proved by a record.
+Do not pin any part folder to the mother's TMDb id: a stored `ProviderId` merges
+two tiles by itself, duplicates the season and cannot be removed from the NFO
+afterwards (AGENTS.md, 2026-12-07).
+
+The scoped dry run against the live library is done:
+`plan --only "Haikyu!! 4 Part 2"` → **52 ops** (12 `LINK_CREATE` into
+`Haikyu!! (2014)/Season 04`, 12 episode NFOs, 28 prunes: the 12 links, their 12
+NFOs, the old `tvshow.nfo` + `season.nfo`, `Season 04` and the tile folder), exit 0,
+nothing written. The exact source → target pairing is in
+`C:\ProgramData\media-forge\proof\2026-12-08-tile-identity\plan-haikyu-4p2-pairs.txt`;
+the op list in `plan-haikyu-4p2.txt`; the plan-equals-sync probe on a scratch tree
+in `merge_probe.py` / `merge_probe.out.txt`.
 
 ## Not in this plan
 

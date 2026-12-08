@@ -107,6 +107,29 @@ def _derived_records(options: Mapping[str, str]) -> dict[str, derived.DerivedRec
     return derived.load(Path(configured).expanduser() if configured else DERIVED_MAP)
 
 
+def _anchor_title(name: str, split: dict[str, split_seasons.SeasonRef]):
+    """The title whose tile a sibling folder is planned into.
+
+    ``Haikyu!! 4 (2020)`` is season 4 of ``Haikyu!! (2014)``, so the anchor's
+    title is the one every episode of the family lands under; a folder no split
+    claims is its own anchor.
+    """
+    ref = split.get(name)
+    return parse.split_year(ref.anchor if ref is not None else name)
+
+
+def _sibling_anchor(name: str, by_dir: dict[str, list]) -> str:
+    """The folder ``name`` must be present in this root, case-insensitively."""
+    wanted = " ".join(name.split()).casefold()
+    for folder in by_dir:
+        if " ".join(folder.split()).casefold() == wanted:
+            return folder
+    raise ValueError(
+        f"a derived record merges into {name!r}, which no title folder in this "
+        "source root carries; refusing rather than planning a tile that does not exist"
+    )
+
+
 def _episode_span(name: str) -> EpisodeSpan | None:
     """``"Bleach (2004) 1080p - E001.mkv"`` → ``1``; a movie name → ``None``.
 
@@ -249,9 +272,14 @@ def plan(ctx: PlanContext):
                 yield _item(media, layout)
 
         if numbered or specials:
-            anime_title = (
-                parse.split_year(season_ref.anchor) if season_ref is not None else title_year
-            )
+            if record is not None and record.merge_into is not None:
+                anime_title = _anchor_title(
+                    _sibling_anchor(record.merge_into, by_dir), split_into_seasons
+                )
+            else:
+                anime_title = (
+                    parse.split_year(season_ref.anchor) if season_ref is not None else title_year
+                )
             yield from _anime_items(
                 numbered,
                 anime_title,
@@ -357,9 +385,15 @@ def _anime_items(
     The folder name still decides the destination - two provider entries of one
     show land in one folder - and a file labelled ``E00`` is not part of the
     window, so it keeps its own label in the window's first season.
+
+    A record carrying ``merge_into`` is planned into another folder's tile, so it
+    states no ``tvshow.nfo`` and no ``season.nfo`` of its own: the folder that
+    owns the tile writes them, and a second, disagreeing copy of the same file
+    would be a race decided by plan order.
     """
     show_title = parse.clean_show_title(title_year.base)
     folder = naming.clone_folder(show_title, title_year.year)
+    merged = record is not None and record.merge_into is not None
     show = (
         None
         if record is not None
@@ -380,7 +414,7 @@ def _anime_items(
                 empty=True,
                 tmdb=record.pinned_tmdb,
             )
-            if emit_nfo
+            if emit_nfo and not merged
             else None
         )
         ordinary = sorted(
@@ -418,7 +452,7 @@ def _anime_items(
             season_no, episode, end = _layout_numbers(show, span, season)
             placed.append(((season_no, episode), end, span, media))
     specs: dict[int, NfoSpec] = {}
-    if emit_nfo and record is not None:
+    if emit_nfo and record is not None and not merged:
         for season_no in sorted({number for (number, _episode), _, _, _ in placed}):
             bounds = record.season_range(season_no)
             if bounds is not None:
