@@ -128,6 +128,10 @@ the source in place. **Never call, restore or re-implement that tool.**
   the lock, not a bug. `daemon` is the designed exception: it holds no lock, spawns
   writers as children, and treats a child's 4 as "someone else is writing" and
   retries after its backoff.
+- **The 12 duplicate part tiles have a parked fold plan**: `docs/anime-fold-2026-12-08.md`
+  and its CSV — seven shows, 426 clone links re-pointed, 12 tiles and 426 episode ids
+  recreated, 0 watched episodes and 0 IntroSkipper segments at stake on 2026-12-08.
+  Not applied: it needs a `merge_into` record plus a plan-equals-sync test first.
 
 ## Publishing
 
