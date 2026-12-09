@@ -223,22 +223,71 @@ fine and neither is applied yet — delete the part folder's `poster.jpg` before
 its scoped sync, or teach `prune_empty_library_dirs` that `poster.jpg` is art
 this tool wrote (and let the same pass remove it). The second is the real fix.
 
+## Applied: the other twelve part tiles, measured 2026-12-09
+
+The rest of the plan landed as `5d93e75`; this is what it did, measured read-only
+against the live server and both segment stores (`fold_verify*.py` and
+`intro_presence.py --after` in
+`C:\ProgramData\media-forge\proof\2026-12-08-tile-identity\`, outputs `fold-verify*.txt`
+and `intro-presence-postfold.json`).
+
+| | before (12-08) | after (12-09) |
+|---|---|---|
+| series items | 42 | 32 |
+| anime episodes | 5127 | 5131 |
+| plugin `Segments` (Intro/Outro) | 10573 (5453/5120) | 11402 (5922/5480) |
+| `MediaSegments` (Intro/Outro) | 10573 (5453/5120) | 10535 (5453/5082) |
+| anime episodes with Intro | 4976 | 4976 |
+| anime episodes with Outro | 4265 | 4226 |
+
+- **Tiles.** The 12 part tiles are gone. Two new one-episode tiles appeared,
+  `Attack on Titan - The Last Attack (2024)` and `… - The Roar of Awakening (2018)`:
+  neither is in the 12-08 dump nor in this plan, so they are content added since, not
+  a fold. `Attack on Titan (2013)` is one series of **89 episodes 25/12/22/30** with no
+  Season 00; S04E29/E30 are the appended Final Chapters specials.
+- **The 426 relinked.** 378 got a new item id; **48 kept theirs**, all of them
+  `Fairy Tail 2 (2014)` → `Fairy Tail (2009)/Season 02`, where Jellyfin matched the old
+  item to the new path by TMDb slot, so the path moved and the id did not (the other
+  102 files of that source did get new ids, in S05-S07).
+- **Intro survived the re-creation; 42 Outros were not re-detected.** All 426 were
+  re-analysed (`AnalyzedItems` 426/426) and `MediaSegments` mirrors the plugin on them:
+  Intro 405/405 recovered, **Outro 415 → 373**. The 42 misses are all
+  `Fairy Tail (2009)` S02 (15) and S03 (27), 2 of them a season's last episode - a
+  detection miss on re-analysis, not a row that a restore could put back (the old rows
+  carry the old item's timings).
+- **The plugin store keeps rows for deleted items.** 402 item ids hold **780 rows**
+  (382 Intro + 398 Outro) that no item answers for any more (402/402 → 404). 401 of
+  those ids are old anime episodes (378 relinked, 27 renumbered by the BLUE LOCK /
+  Vigilantes move below); 1 is neither. `jellyfin.db` holds **none** - Jellyfin deletes
+  a `MediaSegment` with its item - so the asymmetry belongs to the plugin alone, and
+  nothing purges it.
+- **No duplicate segment rows.** No `(ItemId, Type, StartTicks, EndTicks)` repeats
+  anywhere. 162 plugin `(ItemId, Type)` pairs do hold two or more *different* spans
+  (98 untouched anime, 57 other libraries, 3 re-created) - the plugin's multi-candidate
+  behaviour, not a double write.
+- **Episodes are conserved.** Of 5127 old ids 4722 still live; 405 went (378 relinked +
+  27 renumbered). Of 409 new ids, 378 are relinked, 27 renumbered, and 4 genuinely new
+  (the two AoT film episodes and the two appended specials).
+
 ## Not in this plan
 
 - **`BLUE LOCK` and `My Hero Academia: Vigilantes`** are one tile each but their
   season shape disagrees with TMDB: BLUE LOCK is `S01 24 + S02 14` locally and
   one season of 38 on TMDB (14 files would move to `S01E25-E38`), Vigilantes is
   `S01 13 + S02 13` locally and one season of 26 on TMDB (13 files would move).
-  Same mechanism, no tile disappears; parked until the seven folds are done.
+  Same mechanism, no tile disappears. **Landed 2026-12-09**: BLUE LOCK is `S01`
+  E01-E38, Vigilantes `S01` E01-E26, no `Season 02` left. The 27 old S02 items were
+  re-created with new ids and their 54 plugin rows are part of the 780 orphans above.
 - **Coverage gaps, not folds** — the library is missing episodes, which no
   renumbering can invent: Bleach 366/416 (TMDB season 2, 50 episodes, absent),
   Detective Conan 1154/1225, Dragon Ball Kai 159/158, One Piece 796/1180,
   Yu Gi Oh Sevens 82/92.
-- **The three films** (`Blue Lock - Episode Nagi`, `Haikyu!! Movie - The
-  Dumpster Battle`, `Jujutsu Kaisen - Hidden Inventory_Premature Death`) are
-  movies sitting in a tvshows library, so Jellyfin scans each as a series with
-  one episode. They have their own TMDB movie poster (stage 1); moving them to
-  the Movies library is a separate decision, not a poster or identity fix.
+- **The films** (`Blue Lock - Episode Nagi`, `Haikyu!! Movie - The Dumpster Battle`,
+  `Jujutsu Kaisen - Hidden Inventory_Premature Death`, and since 2026-12-09
+  `Attack on Titan - The Last Attack` / `- The Roar of Awakening`) are movies sitting
+  in a tvshows library, so Jellyfin scans each as a series with one episode. They have
+  their own TMDB movie poster (stage 1); moving them to the Movies library is a
+  separate decision, not a poster or identity fix.
 
 ## Identity of the 15 tiles that had no TMDb id (2026-12-08)
 

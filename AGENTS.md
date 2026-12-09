@@ -144,7 +144,11 @@ the source in place. **Never call, restore or re-implement that tool.**
   426 episode ids recreated, 405 Intro + 414 Outro segments at stake) was released and
   landed, so those episode ids are new and IntroSkipper's rows keyed to the old ones
   are orphans (it keys on item id; see "a rename is a new Jellyfin item id" in
-  `docs/derived-layouts.md`). `merge_into` on a record does the folding; a scoped
+  `docs/derived-layouts.md`). Measured 2026-12-09: 405 of 5127 episode ids replaced,
+  780 plugin segment rows left keyed to 402 dead ids, anime Intro coverage unchanged
+  (4976) and Outro 4265 → 4226 (42 not re-detected, all Fairy Tail S2/S3), `jellyfin.db`
+  carrying no orphan row. Numbers and commands: `docs/anime-fold-2026-12-08.md`.
+  `merge_into` on a record does the folding; a scoped
   `sync --only` leaves the displaced entries to `mediaforge/fold_completion.py`.
 
 ## Publishing
