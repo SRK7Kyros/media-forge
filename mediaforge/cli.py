@@ -961,7 +961,9 @@ def _cmd_anime_layout(args: argparse.Namespace) -> int:
         refresh=args.refresh,
     )
     try:
-        structure = tmdb_structure.client(repo, cache=cache / "tmdb", refresh=args.refresh)
+        structure = tmdb_structure.client(
+            repo, cache=cache / "tmdb", refresh=args.refresh, offline=offline
+        )
     except tmdb_structure.TmdbError as exc:
         print(f"tmdb: {exc}", file=sys.stderr)
         return EXIT_CONFIG

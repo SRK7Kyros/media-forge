@@ -239,7 +239,9 @@ is the idempotence the tests hold. `--out`, `--source`, `--library`, `--snapshot
 
 **Traffic rules.** MAL/Jikan is not in the repo's governed fetch pool: a plain
 retrying client with its own polite limit, `Retry-After` honoured, and an on-disk
-cache keyed by MAL id, so a re-run costs nothing. Parse the raw JSON string, never a
+cache keyed by MAL id, so a re-run costs nothing. `--offline` (or `MF_OFFLINE=1`) is
+enforced for TMDB as well as Jikan: a payload missing from `state/cache/tmdb/` is a
+named error, not a fetch. Parse the raw JSON string, never a
 deserialized object: every source answers `"2023-04-09"` or
 `"2023-04-09T00:00:00+00:00"`, and a PowerShell `ConvertFrom-Json` turns the ISO
 string into a `[datetime]` printed in local format, which reads like a source

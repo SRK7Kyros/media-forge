@@ -224,6 +224,7 @@ class Source:
         api_key: str,
         cache: Path,
         refresh: bool = False,
+        offline: bool = False,
         language: str = LANGUAGE,
         pause: float = PAUSE_SECONDS,
         sleep: object | None = None,
@@ -231,6 +232,7 @@ class Source:
         self._key = api_key
         self._cache = cache
         self._refresh = refresh
+        self._offline = offline
         self._language = language
         self._pause = pause
         self._sleep = sleep or time.sleep
@@ -245,6 +247,11 @@ class Source:
                 return json.loads(spot.read_text(encoding="utf-8"))
             except (OSError, ValueError) as exc:
                 logger.warning("tmdb cache %s unreadable (%s); refetching", spot, exc)
+        if self._offline:
+            raise TmdbError(
+                f"{path}: not in the cache and offline mode is on ({spot}); "
+                f"fetch it once without --offline"
+            )
         self.requests += 1
         body = tmdb_get(self._key, path, params=params, language=self._language)
         self._sleep(self._pause)
@@ -401,12 +408,14 @@ def _from_json(document: Any, show_id: int) -> Show:
     )
 
 
-def client(repo: Path, *, cache: Path, refresh: bool = False) -> Source:
+def client(
+    repo: Path, *, cache: Path, refresh: bool = False, offline: bool = False
+) -> Source:
     """A reader for this checkout's key and cache directory."""
     key = tmdb_api_key(repo)
     if not key:
         raise TmdbError("MF_TMDB_API_KEY is empty")
-    return Source(api_key=key, cache=cache, refresh=refresh)
+    return Source(api_key=key, cache=cache, refresh=refresh, offline=offline)
 
 
 __all__ = [
