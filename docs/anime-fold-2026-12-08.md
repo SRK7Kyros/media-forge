@@ -240,6 +240,10 @@ and `intro-presence-postfold.json`).
 | anime episodes with Intro | 4976 | 4976 |
 | anime episodes with Outro | 4265 | 4226 |
 
+After D3's 2026-12-09 17:45-18:01 rescan returned the 42, the live readings are plugin
+`Segments` **11444** (5922/5522), `MediaSegments` **10577** (5453/5124) and **4268**
+anime episodes with Outro; the table's `after` column is the fold's 17:09 reading.
+
 - **Tiles.** The 12 part tiles are gone. Two new one-episode tiles appeared,
   `Attack on Titan - The Last Attack (2024)` and `… - The Roar of Awakening (2018)`:
   neither is in the 12-08 dump nor in this plan, so they are content added since, not
@@ -258,12 +262,15 @@ and `intro-presence-postfold.json`).
   the step 380 of the other 384 reach, and no `IntroSkipper` line for any of the 426
   appears after the restart. The same plugin had produced their Outro the day before, so
   this is one cut, not a detector verdict; it stays missing because the plugin never
-  re-analyses a settled season. Full measurement, the plugin's own scoped re-scan and why
+  re-analyses a settled season. **Recovered** on 2026-12-09: the authorised scoped pass
+  ran to completion at 18:01:17.910 and returned all 42, and the two seasons now read
+  102/102 in both stores. Full measurement, the plugin's own scoped re-scan and why
   a re-key is refused: `docs/debt.md` D3.
 - **`AnalyzedItems` is not a per-pass ledger**, so it cannot answer "did the last pass
-  succeed": of the 426 it holds an Intro row for all 426 but an Outro row for only 324,
-  while 60 of them have an Outro segment and no Outro row, and 11 an Outro row and no
-  segment. Detail: `docs/debt.md` N2.
+  succeed": after the fold it held an Intro row for all 426 but an Outro row for only
+  324. D3's rescan wrote the missing 102, and store-wide 880 items still hold a `Type=1`
+  row with no Outro, so the row records that the pass ran, not that it found credits.
+  Detail: `docs/debt.md` N2.
 - **The plugin store keeps rows for deleted items.** 402 item ids hold **780 rows**
   (382 Intro + 398 Outro) that no item answers for any more (402/402 → 404). 401 of
   those ids are old anime episodes (378 relinked, 27 renumbered by the BLUE LOCK /

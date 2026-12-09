@@ -151,10 +151,11 @@ the source in place. **Never call, restore or re-implement that tool.**
   are orphans (it keys on item id; see "a rename is a new Jellyfin item id" in
   `docs/derived-layouts.md`). Measured 2026-12-09: 405 of 5127 episode ids replaced,
   780 plugin segment rows left keyed to 402 dead ids, anime Intro coverage unchanged
-  (4976) and Outro 4265 → 4226 (42 never decided, all Fairy Tail S2/S3: a credits pass
-  truncated by a server restart, not a detector verdict), `jellyfin.db` carrying no
+  (4976) and Outro 4265 → 4226 at the fold, **4268** after the authorised 2026-12-09
+  rescan returned the 42 (Fairy Tail S2/S3; the 12-08 pass was cut by a server restart,
+  not a detector verdict), `jellyfin.db` carrying no
   orphan row. Numbers and commands: `docs/anime-fold-2026-12-08.md`; the residues and
-  what would close them: `docs/debt.md` (D1-D3, N1-N2).
+  what would close them: `docs/debt.md` (D1-D2, N1-N2; D3 closed 2026-12-09).
   `merge_into` on a record does the folding; a scoped
   `sync --only` leaves the displaced entries to `mediaforge/fold_completion.py`.
 

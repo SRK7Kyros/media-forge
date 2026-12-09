@@ -37,41 +37,39 @@ an analysis wrote two Outro candidates for an item that was deleted underneath i
 (the same window in which the fold was re-creating items). **Closed by** D1's
 mechanism, or by the plugin skipping a write whose item is gone.
 
-**D3 - 42 episodes have an Intro and no Outro, cut off mid-pass and never retried.**
-`Fairy Tail (2009)` S02 E34-E48 (15) and S03 E28-S54 (27). The plugin did look at every
+## Closed
+
+**D3 - CLOSED 2026-12-09: 42 episodes had an Intro and no Outro, cut off mid-pass.**
+`Fairy Tail (2009)` S02 E34-E48 (15) and S03 E28-S54 (27). The plugin looked at every
 one: all 426 episodes the fold re-created got an Intro fingerprint and then a credits
 fingerprint over the episode's last ~450 s (`Fingerprinting [986, 1436]`, window start
 985.9-1013.6 s), and the whole day's log carries **zero** `IntroSkipper` ERR/WRN lines.
-The 42 enter that credits stage in one burst,
-**15:50:17-15:54:55**, and in that same batch the stage takes **7 m 34 s - 9 m 49 s**
-end to end (n=62, p50 8 m 50 s; the two of the 42 that got further took 579 s and 533 s),
-so all of them were still inside it when Jellyfin logged `Sending shutdown
-notifications` at **16:00:03.576** and disposed the plugin 0.46 s later. Two of the 42
-logged the stage's next line, `KeyframePage scan`, at 15:59:56.949 and **16:00:03.654 -
-78 ms after** the shutdown notification; the other 40 logged nothing more. **None of the
-42 reaches `BlackInterval scan`**, the step that turns a window into a segment and that
-**380 of the other 384** do reach (of those 380, 8 still end up with no segment, and one
-episode holds a segment without ever logging that line). After the restart (plugin
-reloaded 16:00:14.621) no stage line for any of the 426 appears again, so nothing resumed.
-So this is one cut, not a detector verdict: not a threshold rejection (no candidate was
-ever measured), not a crash, and not "the instrument cannot do this series" - the same
-plugin wrote the Outro for all 42 the day before, on the same files (old rows
-`CreatedAt` 2026-12-08). It is not re-run either: `IntroSkipper.xml` ships
-`ReanalyzeSettledSeasons=false`, so a settled season is left alone.
-Determinism is **untested, and testable**: the plugin exposes its own scoped pass,
-`POST /Intros/ScanSeason/{SeriesId}/{SeasonId}` (`operationId` `ScanSeason`, 202
-accepted) with `GET /Intros/ScanStatus/{SeasonId}` for progress, and this host's key is
-authorised for both (the GET answers `{isRunning:false,isQueued:false,failed:false}` for
-S02 and S03); both seasons carry `AnalyzerActions` all `Default`, so no per-season
-override suppresses credits either. A season scan covers 102 episodes rather than the 42
-and may rewrite the 60 Outro rows those two seasons already hold, which is why it was not
-fired unasked. **Closed by** that scan running to completion: if the 42 come back
-populated this row's cause is confirmed and the rows are the plugin's own; if they come
-back empty on a pass allowed to finish, it is detector non-determinism and belongs here as
-such. Re-keying the surviving old rows onto the new ids stays refused (D1).
-Reported as a named gap, not patched. Commands: `lost_outro_stage.py`,
-`lost_outro_when.py`, `lost_outro_summary.py`, `lost_outro_cutoff.py`,
-`lost_outro_recheck_probe.py`, outputs `lost-outro-*.txt`.
+The 42 entered that credits stage in one burst, **15:50:17-15:54:55**, where the stage
+takes **7 m 34 s - 9 m 49 s** end to end (n=62, p50 8 m 50 s; the two of the 42 that got
+further took 579 s and 533 s), so all were still inside it when Jellyfin logged
+`Sending shutdown notifications` at **16:00:03.576** and disposed the plugin 0.46 s
+later. Two logged the stage's next line, `KeyframePage scan`, at 15:59:56.949 and
+**16:00:03.654 - 78 ms after** the notification; the other 40 logged nothing more.
+**None reached `BlackInterval scan`**, the step that turns a window into a segment and
+that **380 of the other 384** reach. After the restart (plugin reloaded 16:00:14.621) no
+stage line for any of the 426 appears again, so nothing resumed. One cut, not a detector
+verdict: the same plugin wrote the Outro for all 42 the day before, on the same files
+(old rows `CreatedAt` 2026-12-08), and `ReanalyzeSettledSeasons=false` means it would
+never retry on its own. **Closed by** running the plugin's own scoped pass to completion
+on 2026-12-09, with the user's word: `POST /Intros/ScanSeason` for S02 at **17:45:51**
+and S03 at **17:52:50** (`ManualScan` passes), the last verdict
+`CreditsPass: Found credits` for S03E54 at **18:01:17.910**, and
+`Sending shutdown notifications` only at **18:02:35.927** - the pass had finished 78 s
+earlier, so this run was not cut and the season is not half-written. Read from both
+stores: **42/42** now carry an Outro (spans 1336.6-1437.0), the 60 that already had one
+are **unchanged** (0 spans changed, 0 lost), no row vanished, Intro spans unchanged;
+`Segments` holds **102 Intro + 102 Outro, all `State=0`** (0 suppressed),
+`MediaSegments` **204 served rows, 2 per episode**, and no episode carries fewer than two
+kinds. The cause is confirmed as the 12-08 cut, not detector non-determinism. Re-keying
+the surviving old rows onto the new ids stays refused (D1). Evidence: `fairy-after.json`,
+`fairy-delta.txt`, `fairy-store-state.txt`, `jf-served.txt`, `store-totals.txt`,
+`n2-store-shape.txt` and the snapshot/delta scripts in
+`C:\ProgramData\media-forge\proof\2026-12-08-tile-identity\`.
 
 ## Note
 
@@ -82,10 +80,10 @@ are the plugin's alone. A reader comparing the two will see `MediaSegments` one 
 short per deleted item and should not read that as data loss on the Jellyfin side.
 
 **N2 - `AnalyzedItems` is not a per-pass ledger.** It holds at most one row per
-`(ItemId, Type)`, and its presence does not track a segment: of the 426 re-created
-episodes, 60 have an Outro segment and no `Type=1` row, and 11 have a `Type=1` row
-and no segment. In the two seasons D3 is about it is more absolute still: 102 episodes
-hold **102 `Type=0` rows and zero `Type=1` rows**, while 60 of them do have an Outro
-segment. Use it to ask "was this item ever analysed for this kind", never "did the last
-pass succeed" - `AnalyzedItems 426/426` was read that way once and was wrong
-(2026-12-09).
+`(ItemId, Type)`, and its presence does not track a segment. Store-wide on 2026-12-09,
+after D3's rescan: **880 items hold a `Type=1` row and no Outro segment**, and 0 hold an
+Outro segment and no `Type=1` row. The Fairy Tail pair is the clearest case: before that
+rescan its 102 episodes held **102 `Type=0` and zero `Type=1`** while 60 had an Outro,
+and after it 102 of each - the rows moved with the pass, not with the segments. Use it to
+ask "was this item ever analysed for this kind", never "did the last pass succeed" -
+`AnalyzedItems 426/426` was read that way once and was wrong (2026-12-09).
