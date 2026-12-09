@@ -249,12 +249,21 @@ and `intro-presence-postfold.json`).
   `Fairy Tail 2 (2014)` → `Fairy Tail (2009)/Season 02`, where Jellyfin matched the old
   item to the new path by TMDb slot, so the path moved and the id did not (the other
   102 files of that source did get new ids, in S05-S07).
-- **Intro survived the re-creation; 42 Outros were not re-detected.** All 426 were
-  re-analysed (`AnalyzedItems` 426/426) and `MediaSegments` mirrors the plugin on them:
-  Intro 405/405 recovered, **Outro 415 → 373**. The 42 misses are all
-  `Fairy Tail (2009)` S02 (15) and S03 (27), 2 of them a season's last episode - a
-  detection miss on re-analysis, not a row that a restore could put back (the old rows
-  carry the old item's timings).
+- **Intro survived the re-creation; 42 Outros were cut off mid-pass.** The plugin ran the
+  Intro pass and then a credits fingerprint on all 426, and `MediaSegments` mirrors the
+  plugin: Intro 405/405 recovered, **Outro 415 → 373**. The 42 misses are all
+  `Fairy Tail (2009)` S02 (15) and S03 (27); they enter the credits stage at
+  15:50-15:55, that stage takes 7.5-9.8 min in that batch, and Jellyfin restarted at
+  `16:00:03.576` with all of them still inside it - **none reaches `BlackInterval scan`**,
+  the step 380 of the other 384 reach, and no `IntroSkipper` line for any of the 426
+  appears after the restart. The same plugin had produced their Outro the day before, so
+  this is one cut, not a detector verdict; it stays missing because the plugin never
+  re-analyses a settled season. Full measurement, the plugin's own scoped re-scan and why
+  a re-key is refused: `docs/debt.md` D3.
+- **`AnalyzedItems` is not a per-pass ledger**, so it cannot answer "did the last pass
+  succeed": of the 426 it holds an Intro row for all 426 but an Outro row for only 324,
+  while 60 of them have an Outro segment and no Outro row, and 11 an Outro row and no
+  segment. Detail: `docs/debt.md` N2.
 - **The plugin store keeps rows for deleted items.** 402 item ids hold **780 rows**
   (382 Intro + 398 Outro) that no item answers for any more (402/402 → 404). 401 of
   those ids are old anime episodes (378 relinked, 27 renumbered by the BLUE LOCK /
