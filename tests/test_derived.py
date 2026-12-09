@@ -171,10 +171,11 @@ def test_a_derived_folder_is_numbered_from_its_window_not_its_ordinal(
     )
 
 
-def test_without_a_record_the_folder_ordinal_still_decides() -> None:
+def test_without_a_record_the_folder_ordinal_still_decides(tmp_path: Path) -> None:
     folder = "Jujutsu Kaisen 2 (2023)"
+    options = {"MF_ANIME_DERIVED": _derived_file(tmp_path, _entry(folder="Nana (2006)"))}
     files = _episodes(folder, 2) + _episodes("Jujutsu Kaisen (2020)", 2)
-    names = sorted(item.target.relative.name for item in _plan({}, files))
+    names = sorted(item.target.relative.name for item in _plan(options, files))
     assert names == [
         "Jujutsu Kaisen (2020) - S01E01.mkv",
         "Jujutsu Kaisen (2020) - S01E02.mkv",
@@ -198,33 +199,31 @@ def test_a_partial_run_without_a_record_keeps_its_absolute_layout(
     assert items[0].target.relative.name.endswith("E385.mkv")
 
 
-def test_a_pinned_title_carries_the_series_id_only_when_the_record_approves_it(
+def test_the_tile_owner_states_its_series_id_and_a_merged_part_states_none(
     tmp_path: Path,
 ) -> None:
     folder = "Jujutsu Kaisen 2 (2023)"
-    plain = _derived_file(
-        tmp_path, _entry(folder=folder, tmdb=95479, base=24, files=2)
+    mother = "Jujutsu Kaisen (2020)"
+    document = _derived_file(
+        tmp_path,
+        _entry(folder=mother, base=0, files=24),
+        _entry(folder=folder, tmdb=95479, base=24, files=2, merge_into=mother),
     )
-    unpinned = next(
-        spec
-        for path, spec in _plan(
-            {"MF_ANIME_DERIVED": plain}, _episodes(folder, 2)
-        )[0].nfos
-        if path.name == "tvshow.nfo"
-    )
-    assert dict(unpinned.elements) == {"displayorder": "aired"}
+    records = derived.parse(json.loads(Path(document).read_text(encoding="utf-8")))
+    assert records[mother].tvshow_tmdb == 95479
+    assert records[folder].tvshow_tmdb is None
 
-    approved = _derived_file(
-        tmp_path, _entry(folder=folder, tmdb=95479, base=24, files=2, pin=True)
+    items = _plan({"MF_ANIME_DERIVED": document}, _episodes(mother, 2))
+    owner = next(spec for path, spec in items[0].nfos if path.name == "tvshow.nfo")
+    assert dict(owner.elements) == {"displayorder": "aired", "tmdbid": "95479"}
+
+    merged = _plan(
+        {"MF_ANIME_DERIVED": document}, _episodes(folder, 2) + _episodes(mother, 1)
     )
-    pinned = next(
-        spec
-        for path, spec in _plan(
-            {"MF_ANIME_DERIVED": approved}, _episodes(folder, 2)
-        )[0].nfos
-        if path.name == "tvshow.nfo"
+    part = next(
+        item for item in merged if item.source.path.parent.name == folder
     )
-    assert dict(pinned.elements) == {"tmdbid": "95479", "displayorder": "aired"}
+    assert not [path for path, _spec in part.nfos if path.name == "tvshow.nfo"]
 
     bare = naming.tvshow_spec(
         None, display_order="absolute", sorttitle=True, empty=False
@@ -433,7 +432,15 @@ def _ops(report) -> list[tuple[str, str]]:
 def test_a_merged_record_plans_its_episodes_into_the_mother_tile(tmp_path: Path) -> None:
     options = {
         "MF_ANIME_DERIVED": _derived_file(
-            tmp_path, _haikyu_entry(merge_into="Haikyu!! 4 (2020)")
+            tmp_path,
+            _entry(
+                folder="Haikyu!! 4 (2020)",
+                tmdb=60863,
+                base=60,
+                files=13,
+                seasons=HAIKYU_SEASONS,
+            ),
+            _haikyu_entry(merge_into="Haikyu!! 4 (2020)"),
         )
     }
     files = tuple(
@@ -445,14 +452,27 @@ def test_a_merged_record_plans_its_episodes_into_the_mother_tile(tmp_path: Path)
     part_two = [
         item for item in items if item.source.relpath.parts[0] == "Haikyu!! 4 Part 2 (2020)"
     ]
+    mother = [item for item in items if item.source.relpath.parts[0] == "Haikyu!! 4 (2020)"]
     assert [item.target.relative for item in part_two] == [
         PurePath("Haikyu!! (2014)", "Season 04", f"Haikyu!! (2014) - S04E{number:02d}.mkv")
         for number in range(14, 26)
     ]
-    assert {spec.kind for item in part_two for _path, spec in item.nfos} == {"episode"}
+    assert not [path for item in part_two for path, _spec in item.nfos if path.name == "tvshow.nfo"]
     assert not any(
         item.target.relative.parts[0] == "Haikyu!! 4 Part 2 (2020)" for item in items
     )
+
+    def seasons(items):
+        return {
+            path: spec
+            for item in items
+            for path, spec in item.nfos
+            if path.name == "season.nfo"
+        }
+
+    assert seasons(part_two) == seasons(mother)
+    (spec,) = seasons(part_two).values()
+    assert dict(spec.elements)["plot"] == "Stagione 4. Episodi dal 1 al 25 (25 episodi)."
 
 
 def test_a_merged_record_naming_no_sibling_is_refused(tmp_path: Path) -> None:

@@ -55,7 +55,8 @@ the source in place. **Never call, restore or re-implement that tool.**
 | `mediaforge/naming/derived.py` | a folder's season/episode numbers from its derived record, never from its name (`docs/derived-layouts.md`) |
 | `plugins/*.py` | one module per source shape (`detect` + `plan`) |
 | `plugins/anime_seasons.json` | season-layout snapshots, one entry per mapped show |
-| `plugins/anime_derived.json` | derived layouts, one entry per source folder |
+| `plugins/anime_derived.json` | derived layouts, **generated** by `anime-layout`, one entry per source folder |
+| `plugins/anime_specials.json` | measured TheTVDB episode ids for the specials a layout appends |
 | `service/*.ps1` | boot persistence via Task Scheduler |
 
 ## Conventions
@@ -83,27 +84,35 @@ the source in place. **Never call, restore or re-implement that tool.**
   its catalogue measurement are in `README.md`, *Anime season layout*).
   **A folder listed in `plugins/anime_derived.json` is numbered from its record,
   never from its name** (`mediaforge/naming/derived.py`, `docs/derived-layouts.md`):
-  `base` is how many of the show's episodes aired before its first file, the
-  provider's season sizes turn that position into `(season, episode)`, and the
-  record branch states `<displayorder>aired</displayorder>` in `tvshow.nfo`. It
-  exists because the fold above restarts `Jujutsu Kaisen 2` at `S02E01` when TMDB
-  files that series inside season 1 (`S01E25`-`S01E47`). A folder with no record
-  keeps the old behaviour on purpose - One Piece's 796 absolute-numbered episodes
-  must not be re-split to match prose. Proved on one title first with
-  `plan --only`/`sync --only` (a scoped run plans that folder alone, reports the
-  others `unchanged`, requests no library refresh); artefacts in
-  `C:\ProgramData\media-forge\proof\2026-12-07-haikyu-4p2\`. **A pin is opt-in per
-  record and off by default**: `<tmdbid>` is emitted only for a record carrying
-  `"pin": true`, because **pinning a folder to its show merges it** - two folders
-  of one show become one show under two names sharing the same season item ids and
-  episode files, and the only way back is to clear the item's stored `ProviderIds`
-  (deleting `<tmdbid>` from the nfo changes nothing: a stored id is as sticky as a
-  stored `DisplayOrder`). A derived folder without the flag renumbers and stays its
-  own tile, which is what "keep the folders, blank tiles" needs; pinning only the
-  season-1 folder instead invents episodes for every later season. The guard is
-  proved on the file: two `sync --only` runs leave the nfo at sha256
-  `0a5ce611590aca7bf6152c857053224be7e1640de8442b6504d69a9db4daba27`, unchanged
-  mtime, and `tests/test_derived.py` holds those bytes.
+  `base` is how many of the show's episodes aired before its first file, and the
+  provider's season sizes turn that position into `(season, episode)`. It exists
+  because the fold above restarts `Jujutsu Kaisen 2` at `S02E01` when TMDB files
+  that series inside season 1 (`S01E25`-`S01E47`). A folder with no record keeps the
+  old behaviour on purpose - One Piece's 796 absolute-numbered episodes must not be
+  re-split to match prose. **The document is generated, never hand-built**:
+  `mediaforge anime-layout --offline` resolves each folder's anime from the
+  downloader's page payload (`mal_id`, else `anilist_id` - **never the number in the
+  folder URL, which is animeunity's own**), takes every offset from the pinned
+  AniBridge `state/cache/anibridge/mappings.json` (`{"mal:<id>": {"tmdb_show:<id>:s<k>":
+  {"<source>": "<target>"}}}`, sha256 `7d3ab8d4…4aba8e`, schema 3.0.3) and writes the
+  file; a second run rewrites the same bytes. `--check` exits 1 on drift **and** on a
+  refusal, so it stays red while `Attack on Titan - The Last Attack (2024)` carries no
+  id on its page. One `tmdb_show` is one tile: the earliest release is the root and
+  owns `tvshow.nfo` (`<tmdbid>` + `<displayorder>aired</displayorder>`), every other
+  release carries `merge_into`, writes no `tvshow.nfo`, and does write the tile-wide
+  `season.nfo`; `mediaforge/fold_completion.py` removes the clone entries a scoped
+  fold displaced. **A main-chain special whose target is `s0` is appended to the end
+  of the season it continues** (`last + k`), because that is where the story puts it;
+  a non-chain `s0` stays in Specials. **A season-0 episode number must never be
+  carried between TVDB and TMDb as if it named the same episode** - AoT's Final
+  Chapters are TMDB s0 E36/E37 but TVDB s4 E29/E30, while TVDB s0 E36/E37 is a
+  *different pair* TMDB calls s0 33-34; resolve each provider through that folder's
+  own edge and write both ids into the appended `.nfo` (`plugins/anime_specials.json`
+  holds the measured TVDB ones). Proved on one title first with `plan --only`/
+  `sync --only` (a scoped run plans that folder alone, reports the others
+  `unchanged`, requests no library refresh); artefacts in
+  `C:\ProgramData\media-forge\proof\2026-12-07-haikyu-4p2\` and
+  `…\2026-12-09-aot-final-chapters\`.
   **Both name orders are read** - `<Folder> <res> - E001.mkv` and, since
   2026-12-05, `<Folder> - E001 1080p.mkv` - because the downloader moved the
   resolution behind the episode label and a half-migrated tree holds both at once.
@@ -129,13 +138,14 @@ the source in place. **Never call, restore or re-implement that tool.**
   the lock, not a bug. `daemon` is the designed exception: it holds no lock, spawns
   writers as children, and treats a child's 4 as "someone else is writing" and
   retries after its backoff.
-- **The 12 duplicate part tiles have a parked fold plan**: `docs/anime-fold-2026-12-08.md`
-  and its CSV — seven shows, 426 clone links re-pointed, 12 tiles and 426 episode ids
-  recreated, 0 watched episodes, but **405 Intro + 414 Outro segments** (426
-  re-analyses) at stake on 2026-12-08. The mechanism exists: `merge_into` on a
-  record in `plugins/anime_derived.json` plans a part folder into its mother's tile,
-  proved by a plan-equals-sync test, and `plan --only "Haikyu!! 4 Part 2"` returns the
-  52 ops without writing. **Still not applied** — Kyros releases that.
+- **The fold is applied** (2026-12-09): 38 entries in 9 tiles, one tile per show, and
+  every duplicate part tile is gone — the parked plan in
+  `docs/anime-fold-2026-12-08.md` (seven shows, 426 links re-pointed, 12 tiles and
+  426 episode ids recreated, 405 Intro + 414 Outro segments at stake) was released and
+  landed, so those episode ids are new and IntroSkipper's rows keyed to the old ones
+  are orphans (it keys on item id; see "a rename is a new Jellyfin item id" in
+  `docs/derived-layouts.md`). `merge_into` on a record does the folding; a scoped
+  `sync --only` leaves the displaced entries to `mediaforge/fold_completion.py`.
 
 ## Publishing
 

@@ -10,8 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import PurePath
 
-from ..models import Library, NfoSpec, TargetPath
-from . import franchise, parse, sanitize, seasons
+from ..models import Library, NfoElement, NfoSpec, TargetPath
+from . import derived, franchise, parse, sanitize, seasons
 from .franchise import FranchiseMatch
 
 
@@ -45,7 +45,13 @@ def movie_spec(
     return NfoSpec(kind="movie", elements=tuple(elements))
 
 
-def episode_spec(season: int, episode: int, episode_end: int | None = None) -> NfoSpec:
+def episode_spec(
+    season: int,
+    episode: int,
+    episode_end: int | None = None,
+    *,
+    meta: derived.AppendedEpisode | None = None,
+) -> NfoSpec:
     """The ``.nfo`` beside one episode: its numbers, plus a range's last label.
 
     ``episodenumberend`` is what Jellyfin 12.4's ``EpisodeNfoParser`` maps onto
@@ -54,10 +60,34 @@ def episode_spec(season: int, episode: int, episode_end: int | None = None) -> N
     way to state a span whose first label has four digits, because every
     multi-episode pattern in ``Emby.Naming``'s path parser caps the episode at
     three (``[0-9]{1,3}``) - see ``tests/test_streaming_community_multiepisode``.
+
+    ``meta`` is an episode the provider has no number for - a main-chain special
+    appended past the end of a season.  Its own TMDB entry supplies the title,
+    plot, air date, runtime and TMDB id, and a measured TheTVDB snapshot supplies
+    the episode's id at the coordinate the library words it in.  Jellyfin's
+    ``BaseNfoParser`` reads ``<uniqueid type="...">`` and every field above
+    (``MediaBrowser.XbmcMetadata``, ``TrySetProviderId``), so the item is named
+    instead of rendering as a bare "Episode 29"; two ids mean whichever provider
+    is switched on finds the episode.
     """
-    elements = [("season", str(season)), ("episode", str(episode))]
+    elements: list[NfoElement] = [
+        ("season", str(season)),
+        ("episode", str(episode)),
+    ]
     if episode_end is not None and episode_end > episode:
         elements.append(("episodenumberend", str(episode_end)))
+    if meta is not None:
+        elements.append(("title", meta.title))
+        if meta.plot:
+            elements.append(("plot", meta.plot))
+        if meta.aired is not None:
+            elements.append(("aired", meta.aired.isoformat()))
+        if meta.runtime is not None:
+            elements.append(("runtime", str(meta.runtime)))
+        if meta.tvdb is not None:
+            elements.append(("uniqueid", str(meta.tvdb), (("type", "tvdb"),)))
+        if meta.tmdb is not None:
+            elements.append(("uniqueid", str(meta.tmdb), (("type", "tmdb"),)))
     return NfoSpec(kind="episode", elements=tuple(elements))
 
 
@@ -90,13 +120,12 @@ def tvshow_spec(
     """``empty`` asks for a ``tvshow.nfo`` that asserts nothing, which is the
     only way to displace a ``displayorder`` an earlier run wrote.
 
-    ``tmdb`` pins the series to one provider entry. It is emitted **only** by a
-    title whose season layout was derived **and** whose record carries
-    ``"pin": true`` (:class:`mediaforge.naming.derived.DerivedRecord`), so every
-    other ``tvshow.nfo`` stays byte-identical - a library-wide tag change would
-    trigger a refresh nobody asked for and make the change unattributable, and a
-    pin merges every folder of that show into one series, which is a library
-    shape decision rather than part of a season layout.
+    ``tmdb`` pins the series to one provider entry. It is emitted **only** for a
+    record whose season layout was derived and which owns its tile (no
+    ``merge_into``), or one carrying ``"pin": true``
+    (:attr:`mediaforge.naming.derived.DerivedRecord.tvshow_tmdb`); every other
+    ``tvshow.nfo`` stays byte-identical, because a library-wide tag change would
+    trigger a refresh nobody asked for and make the change unattributable.
     Jellyfin's XbmcMetadata reads a series' provider ids from ``<tmdbid>`` (its
     tvshow element list carries ``imdb_id``/``imdbid``/``tvdbid``/``tmdbid`` and
     no ``uniqueid``), so that is the element; the file is local metadata, which
@@ -149,6 +178,7 @@ def episode_layout(
     match: FranchiseMatch | None,
     *,
     episode_end: int | None = None,
+    episode_meta: derived.AppendedEpisode | None = None,
     show_nfo: NfoSpec | None = None,
     season_nfo: NfoSpec | None = None,
     emit_episode_nfo: bool = False,
@@ -162,7 +192,8 @@ def episode_layout(
 
     An absolute-numbered anime episode also carries its season folder's
     ``season.nfo`` (the season's true episode range), which lands in the clone
-    tree beside ``tvshow.nfo``.
+    tree beside ``tvshow.nfo``.  ``episode_meta`` names an episode the provider
+    cannot: see :func:`episode_spec`.
     """
     component = sanitize.sanitize_component(folder)
     season_dir = f"Season {season:02d}"
@@ -176,7 +207,7 @@ def episode_layout(
         nfos.append(
             (
                 PurePath(component, season_dir, nfo_name),
-                episode_spec(season, episode, episode_end),
+                episode_spec(season, episode, episode_end, meta=episode_meta),
             )
         )
     if season_nfo is not None:

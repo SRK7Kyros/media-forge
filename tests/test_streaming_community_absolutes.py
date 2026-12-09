@@ -7,6 +7,7 @@ warning per remaining episode, 681 files dropped in a single pass on 2026-11-28.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path, PurePath
 
 from mediaforge.models import MediaFile
@@ -28,7 +29,7 @@ def _media(folder: str, name: str, ino: int) -> MediaFile:
     )
 
 
-def _plan(*media: MediaFile):
+def _plan(*media: MediaFile, options: dict[str, str] | None = None):
     plugin = next(
         entry for entry in load_plugins(PLUGIN_DIR) if entry.plugin_id == "streaming_community"
     )
@@ -38,7 +39,7 @@ def _plan(*media: MediaFile):
         root_path=Path("D:/Shows/streaming-community"),
         files=media,
         dirs=(),
-        options={},
+        options=options or {},
     )
     return list(plugin.module.plan(ctx))
 
@@ -127,11 +128,30 @@ def test_a_numbered_sibling_joins_its_show_as_the_next_season() -> None:
     ]
 
 
-def test_a_split_show_does_not_assert_absolute_display_order() -> None:
+def test_a_split_show_does_not_assert_absolute_display_order(tmp_path: Path) -> None:
+    document = tmp_path / "anime_derived.json"
+    document.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "entries": [
+                    {
+                        "folder": "Nana (2006)",
+                        "tmdb": 1,
+                        "base": 0,
+                        "files": 1,
+                        "seasons": [[1, 50]],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
     items = _plan(
         _media("My Hero Academia (2016)", "My Hero Academia (2016) 1080p - E01.mkv", 1),
         _media("My Hero Academia 2 (2017)", "My Hero Academia 2 (2017) 1080p - E01.mkv", 2),
         _media("My Hero Academia 2 (2017)", "My Hero Academia 2 (2017) 1080p - E02.mkv", 3),
+        options={"MF_ANIME_DERIVED": str(document)},
     )
 
     for item in items:

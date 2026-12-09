@@ -157,16 +157,19 @@ def _season_nfos(
 def _derived_season_nfos(
     record: derived.DerivedRecord,
     placed: list[tuple[tuple[int, int], int | None, object]],
+    tile: tuple[tuple[int, int], ...] = (),
 ) -> dict[int, NfoSpec]:
     """One ``season.nfo`` per season this folder's derived window touches.
 
     The range comes from the record's own positions, never from TMDB's prose,
-    for the same reason the snapshot's does: prose contradicts the counts. Every
-    episode of the season shares the identical spec, so it is written once.
+    for the same reason the snapshot's does: prose contradicts the counts.  A
+    folder planned into a shared tile states that tile's whole range (``tile``
+    carries every window in it), because the same season folder is described by
+    whichever sibling holds an episode of it, and two answers would race.
     """
     specs: dict[int, NfoSpec] = {}
     for season in sorted({season for (season, _episode), _end, _media in placed}):
-        bounds = record.season_range(season)
+        bounds = record.season_range(season, tile)
         if bounds is None:
             continue
         first, last, count = bounds
@@ -239,7 +242,7 @@ def plan(ctx: PlanContext):
                 ),
                 sorttitle=sorttitle,
                 empty=show is not None or split,
-                tmdb=None if record is None else record.pinned_tmdb,
+                tmdb=None if record is None else record.tvshow_tmdb,
             )
         placed: list[tuple[tuple[int, int], int | None, object]] = []
         numbered: list[tuple[tuple[int, int], int]] = []
@@ -273,13 +276,18 @@ def plan(ctx: PlanContext):
         if not placed:
             continue
         fallback = season_ref.season if season_ref is not None and show is None else 1
-        season_specs = (
-            _derived_season_nfos(record, placed)
-            if emit_nfo and record is not None
-            else _season_nfos(show, numbered, fallback_season=fallback)
-            if emit_nfo
-            else {}
+        tile_owner = (
+            record.merge_into
+            if record is not None and record.merge_into is not None
+            else dir_name
         )
+        tile = derived.tile_windows(derived_records, tile_owner)
+        season_specs: dict[int, NfoSpec] = {}
+        if emit_nfo:
+            if record is not None:
+                season_specs = _derived_season_nfos(record, placed, tile)
+            else:
+                season_specs = _season_nfos(show, numbered, fallback_season=fallback)
         for (season, episode), end, media in placed:
             layout = naming.episode_layout(
                 "anime",
@@ -289,6 +297,9 @@ def plan(ctx: PlanContext):
                 media.path.suffix.lower(),
                 None,
                 episode_end=end,
+                episode_meta=(
+                    record.appended_for(season, episode) if record is not None else None
+                ),
                 show_nfo=show_nfo,
                 season_nfo=season_specs.get(season),
                 emit_episode_nfo=emit_nfo,

@@ -80,10 +80,17 @@ class TargetPath:
     relative: PurePath
 
 
+#: One NFO element: ``(tag, text)``, or ``(tag, text, attributes)`` where
+#: ``attributes`` is a tuple of ``(name, value)`` pairs.  The third form exists for
+#: ``<uniqueid type="tmdb">``, which Jellyfin's ``BaseNfoParser`` reads as a provider
+#: id; every other element this tool writes is a bare pair.
+NfoElement = tuple[str, str] | tuple[str, str, tuple[tuple[str, str], ...]]
+
+
 @dataclass(frozen=True, slots=True)
 class NfoSpec:
     kind: Literal["movie", "episode", "tvshow", "season"]
-    elements: tuple[tuple[str, str], ...]
+    elements: tuple[NfoElement, ...]
 
 
 @dataclass(frozen=True, slots=True)

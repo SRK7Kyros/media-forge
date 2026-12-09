@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path, PurePath
 
 import pytest
@@ -152,8 +153,26 @@ def _split_media(folder: str, number: int) -> MediaFile:
     )
 
 
-def test_a_numbered_sibling_becomes_the_next_season_of_its_base() -> None:
+def test_a_numbered_sibling_becomes_the_next_season_of_its_base(tmp_path: Path) -> None:
     plugin = next(entry for entry in load_plugins(PLUGIN_DIR) if entry.plugin_id == "animeunity")
+    document = tmp_path / "anime_derived.json"
+    document.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "entries": [
+                    {
+                        "folder": "Nana (2006)",
+                        "tmdb": 1,
+                        "base": 0,
+                        "files": 1,
+                        "seasons": [[1, 50]],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
     ctx = PlanContext(
         root_id="anime",
         root_path=Path("D:/Shows/animeunity"),
@@ -163,7 +182,7 @@ def test_a_numbered_sibling_becomes_the_next_season_of_its_base() -> None:
             _split_media("My Hero Academia 2 (2017)", 2),
         ),
         dirs=(),
-        options={},
+        options={"MF_ANIME_DERIVED": str(document)},
     )
 
     items = list(plugin.module.plan(ctx))

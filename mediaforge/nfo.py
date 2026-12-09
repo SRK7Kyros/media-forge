@@ -22,11 +22,20 @@ ROOT_ELEMENTS = {
 }
 
 
+ATTRIBUTE_ENTITIES = {'"': "&quot;"}
+
+
 def render(spec: NfoSpec) -> bytes:
     root = ROOT_ELEMENTS[spec.kind]
     lines = ['<?xml version="1.0" encoding="utf-8"?>', f"<{root}>"]
-    for key, value in spec.elements:
-        lines.append(f"  <{key}>{escape(str(value))}</{key}>")
+    for element in spec.elements:
+        key, value = element[0], element[1]
+        attributes = element[2] if len(element) > 2 else ()
+        rendered = "".join(
+            f' {name}="{escape(str(attribute), ATTRIBUTE_ENTITIES)}"'
+            for name, attribute in attributes
+        )
+        lines.append(f"  <{key}{rendered}>{escape(str(value))}</{key}>")
     lines.append(f"</{root}>")
     return ("\n".join(lines) + "\n").encode("utf-8")
 

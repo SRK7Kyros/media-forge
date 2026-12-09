@@ -50,33 +50,6 @@ DERIVED_MAP = Path(__file__).with_name("anime_derived.json")
 YEAR_TAIL = re.compile(r"\(\d{4}\)\s*$")
 EPISODE_NAME = re.compile(r"S\d{1,2}\s*E\d{1,4}", re.IGNORECASE)
 ORDER_PREFIX = re.compile(r"^MCU \d+(?:\.\d+)+ - ")
-# The episode label may carry the resolution after it: the downloader moved the
-# token from ``... 1080p - E01.mkv`` to ``... - E01 1080p.mkv`` on 2026-12-05, and
-# both shapes name the same episode. Anchoring on ``- E01`` alone read every
-# renamed folder as a single movie and collapsed its episodes onto one target -
-# the same shape of failure as the 2026-11-28 pass noted in the tests.
-#
-# The label may also name a run: the downloader merges a provider arc into one
-# video and says so in the name (``- E0185-E0188 480p.mkv``). That file is ONE
-# episode covering four labels, never a movie: without the range branch it fell
-# through to ``movie_layout`` and 26 of the 27 real files got no link at all,
-# while the 27th put a fake movie in the Movies library.
-ABSOLUTE_EPISODE = re.compile(
-    r"\s+-\s+E(?P<start>\d{1,4})(?:-E?(?P<end>\d{1,4}))?(?:\s+\d{3,4}[pi])?$",
-    re.IGNORECASE,
-)
-# A between-episodes special, which the downloader labels ``SP01`` (its
-# ``plugins/animeunity.py`` files an entry the site numbers ``13.5`` that way).
-# It is NOT an episode and must not be matched by ABSOLUTE_EPISODE: the two
-# shows that carry one (Solo Leveling, Fairy Tail: 100 Years Quest) file it on
-# TMDb as their season-0 episode 1, so it belongs in ``Season 00`` - where the
-# Jellyfin Season 0 folder is the only placement measured to keep it at all
-# (a ``S01E13.5`` name is dropped by the scanner outright, and ``13.5`` in an
-# .nfo is truncated to 13, colliding with the real episode 13).
-SPECIAL_EPISODE = re.compile(
-    r"\s+-\s+SP(?P<index>\d{1,2})(?:\s+\d{3,4}[pi])?$",
-    re.IGNORECASE,
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,24 +107,17 @@ def _episode_span(name: str) -> EpisodeSpan | None:
     """``"Bleach (2004) 1080p - E001.mkv"`` → ``1``; a movie name → ``None``.
 
     The renamed shape ``"Bleach (2004) - E001 1080p.mkv"`` answers ``1`` too, and
-    ``"... - E0185-E0188 480p.mkv"`` answers ``185-188``. A backwards run keeps
-    the label the name states first: ``E0185-E0180`` is one episode, not a range.
+    ``"... - E0185-E0188 480p.mkv"`` answers ``185-188``. The parsing lives in
+    :func:`mediaforge.naming.parse.absolute_span`, so the derivation that writes
+    the layout counts files exactly the way this planner numbers them.
     """
-    match = ABSOLUTE_EPISODE.search(Path(name).stem)
-    if match is None:
-        return None
-    start = int(match.group("start"))
-    end = int(match.group("end")) if match.group("end") else None
-    return EpisodeSpan(start, end if end is not None and end > start else None)
+    span = parse.absolute_span(name)
+    return None if span is None else EpisodeSpan(*span)
 
 
 def _special_index(name: str) -> int | None:
     """``"... - SP01 1080p.mkv"`` → ``1``; a numbered episode or a movie → ``None``."""
-    match = SPECIAL_EPISODE.search(Path(name).stem)
-    if match is None:
-        return None
-    index = int(match.group("index"))
-    return index if index >= 1 else None
+    return parse.special_index(name)
 
 
 def detect(ctx: DetectContext) -> Detected:
@@ -272,7 +238,9 @@ def plan(ctx: PlanContext):
                 yield _item(media, layout)
 
         if numbered or specials:
-            if record is not None and record.merge_into is not None:
+            merged = record is not None and record.merge_into is not None
+            anchor = record.merge_into if merged else dir_name
+            if merged:
                 anime_title = _anchor_title(
                     _sibling_anchor(record.merge_into, by_dir), split_into_seasons
                 )
@@ -289,6 +257,7 @@ def plan(ctx: PlanContext):
                 season=None if season_ref is None else season_ref.season,
                 specials=specials,
                 record=record,
+                tile=derived.tile_windows(derived_records, anchor),
             )
 
         for media in movies:
@@ -364,6 +333,7 @@ def _anime_items(
     season: int | None = None,
     specials: list[tuple] = (),
     record: derived.DerivedRecord | None = None,
+    tile: tuple[tuple[int, int], ...] = (),
 ):
     """Absolute episodes of one folder, laid out in the anime library.
 
@@ -387,9 +357,13 @@ def _anime_items(
     window, so it keeps its own label in the window's first season.
 
     A record carrying ``merge_into`` is planned into another folder's tile, so it
-    states no ``tvshow.nfo`` and no ``season.nfo`` of its own: the folder that
-    owns the tile writes them, and a second, disagreeing copy of the same file
-    would be a race decided by plan order.
+    states no ``tvshow.nfo`` of its own: the folder that owns the tile writes that
+    one, and a second, disagreeing copy would be a race decided by plan order.  It
+    does write the ``season.nfo`` of the seasons it holds, because a sibling may be
+    the only folder with an episode of that season - and the range it states is the
+    whole tile's (``tile``), so two folders describing one season agree.  Its own
+    episodes may also carry metadata (:meth:`DerivedRecord.appended_for`) when the
+    provider has no number for them.
     """
     show_title = parse.clean_show_title(title_year.base)
     folder = naming.clone_folder(show_title, title_year.year)
@@ -412,7 +386,7 @@ def _anime_items(
                 display_order="aired",
                 sorttitle=sorttitle,
                 empty=True,
-                tmdb=record.pinned_tmdb,
+                tmdb=record.tvshow_tmdb,
             )
             if emit_nfo and not merged
             else None
@@ -452,9 +426,9 @@ def _anime_items(
             season_no, episode, end = _layout_numbers(show, span, season)
             placed.append(((season_no, episode), end, span, media))
     specs: dict[int, NfoSpec] = {}
-    if emit_nfo and record is not None and not merged:
+    if emit_nfo and record is not None:
         for season_no in sorted({number for (number, _episode), _, _, _ in placed}):
-            bounds = record.season_range(season_no)
+            bounds = record.season_range(season_no, tile)
             if bounds is not None:
                 first, last, count = bounds
                 overview = seasonmap.overview_text(season_no, None, first, last, count)
@@ -493,6 +467,9 @@ def _anime_items(
             media.path.suffix.lower(),
             None,
             episode_end=end,
+            episode_meta=(
+                record.appended_for(season_no, episode) if record is not None else None
+            ),
             show_nfo=show_nfo,
             season_nfo=specs.get(season_no),
             emit_episode_nfo=emit_nfo,

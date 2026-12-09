@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "source": "Jellyfin TheTVDB plugin 24.0.0.0 (installed, inert: every library has EnableInternetProviders=false), series 267440 aired order - read 2026-12-09",
+  "measured": "2026-12-09",
+  "episodes": [
+    {
+      "tvdb_show": 267440,
+      "season": 4,
+      "episode": 29,
+      "id": 9564553
+    },
+    {
+      "tvdb_show": 267440,
+      "season": 4,
+      "episode": 30,
+      "id": 9644229
+    }
+  ]
+}

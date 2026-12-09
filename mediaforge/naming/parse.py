@@ -83,6 +83,49 @@ def parse_absolute_episode(filename: str, folder_base: str) -> int | None:
     return int(match.group("num"))
 
 
+#: ``"... - E001.mkv"``, ``"... - E001 1080p.mkv"`` and ``"... - E0185-E0188 480p.mkv"``.
+#: The label may sit before the resolution: the downloader moved the token there
+#: on 2026-12-05 and a half-migrated tree carries both orders at once, so anchoring
+#: on ``- E01`` at the end read every renamed folder as one movie and collapsed its
+#: episodes onto a single target.  A label may also name a run, because the
+#: downloader merges a provider arc into one video and says so in the name: that
+#: file is ONE episode covering those labels, never a movie.
+ABSOLUTE_EPISODE = re.compile(
+    r"\s+-\s+E(?P<start>\d{1,4})(?:-E?(?P<end>\d{1,4}))?(?:\s+\d{3,4}[pi])?$",
+    re.IGNORECASE,
+)
+#: A between-episodes special, which the downloader labels ``SP01`` (its
+#: ``plugins/animeunity.py`` files an entry the site numbers ``13.5`` that way).
+#: It is NOT an episode and must not match :data:`ABSOLUTE_EPISODE`.
+SPECIAL_EPISODE = re.compile(
+    r"\s+-\s+SP(?P<index>\d{1,2})(?:\s+\d{3,4}[pi])?$",
+    re.IGNORECASE,
+)
+
+
+def absolute_span(filename: str) -> tuple[int, int | None] | None:
+    """The labels one file holds: ``(185, 188)`` for ``- E0185-E0188``, else ``(n, None)``.
+
+    A backwards run keeps the label the name states first: ``E0185-E0180`` is one
+    episode, not a range.
+    """
+    match = ABSOLUTE_EPISODE.search(PurePath(filename).stem)
+    if match is None:
+        return None
+    start = int(match.group("start"))
+    end = int(match.group("end")) if match.group("end") else None
+    return start, (end if end is not None and end > start else None)
+
+
+def special_index(filename: str) -> int | None:
+    """``"... - SP01 1080p.mkv"`` → ``1``; a numbered episode or a movie → ``None``."""
+    match = SPECIAL_EPISODE.search(PurePath(filename).stem)
+    if match is None:
+        return None
+    index = int(match.group("index"))
+    return index if index >= 1 else None
+
+
 def clean_show_title(name: str) -> str:
     """Drop the downloader's ``(ITA)`` marker; it is a source tag, not a title."""
     return " ".join(ITA_RE.sub(" ", name).split()).strip(" -")

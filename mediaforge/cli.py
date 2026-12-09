@@ -21,11 +21,30 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import __version__, anime_map, fsutil, posters
+from . import (
+    __version__,
+    anibridge,
+    anime_identity,
+    anime_layout,
+    anime_map,
+    fsutil,
+    posters,
+    tmdb_structure,
+    tvdb_specials,
+)
+from . import jikan as jikan_module
 from .anime_map import FixtureError
-from .config import LIBRARIES, ConfigError, Settings, load_settings, validate
+from .config import (
+    LIBRARIES,
+    ConfigError,
+    Settings,
+    load_settings,
+    merged_env,
+    validate,
+)
 from .daemon import Daemon, SubprocessRunner
 from .exitcodes import EXIT_CONFIG, EXIT_LOCKED, EXIT_OK, EXIT_PROBLEMS, EXIT_UNREACHABLE
+from .fold_completion import FoldCompletion, FoldResult
 from .jellyfin import HttpJellyfinClient, ItemRef, JellyfinError
 from .jellyfin_audit import (
     GhostItem,
@@ -41,6 +60,7 @@ from .logging_setup import configure
 from .pipeline import Pipeline, RootOutcome, SyncReport, inspect_sources, plugin_dir
 from .plugin_loader import load_plugins
 from .state import SingleInstanceLock, SqliteStateStore
+from .title_match import title_score
 from .verify import Verifier, summarise
 
 # ── bootstrap ────────────────────────────────────────────────────────────────
@@ -260,6 +280,9 @@ def _run_sync(
             for error in swept.errors:
                 lines.append(f"  warning: {error}")
 
+        folds = _complete_folds(settings, store, effective_dry_run)
+        lines += _fold_lines(folds, dry_run=effective_dry_run)
+
         refreshed = False
         if not effective_dry_run and not only:
             refreshed = _refresh_now(settings, store, logger)
@@ -274,6 +297,7 @@ def _run_sync(
         payload = _sync_payload(report, dry_run=effective_dry_run)
         if swept is not None:
             payload["sweep"] = _sweep_payload(swept, dry_run=effective_dry_run)
+        payload["folds"] = _fold_payload(folds, dry_run=effective_dry_run)
         _emit(args, payload, lines)
         return EXIT_OK if report.ok else EXIT_PROBLEMS
     finally:
@@ -283,6 +307,32 @@ def _run_sync(
 
 def _limit(args: argparse.Namespace) -> int:
     return int(getattr(args, "limit", 40) or 40)
+
+
+def _complete_folds(
+    settings: Settings, store: SqliteStateStore, dry_run: bool
+) -> FoldResult:
+    return FoldCompletion(settings, store, dry_run=dry_run).run()
+
+
+def _fold_lines(result: FoldResult, *, dry_run: bool) -> list[str]:
+    verb = "would remove" if dry_run else "removed"
+    lines = [
+        f"  {verb} {path} (source tracked at another target)" for path in result.removed
+    ]
+    lines += [f"  kept {entry}" for entry in result.kept]
+    lines += [f"  warning: {error}" for error in result.errors]
+    return lines
+
+
+def _fold_payload(result: FoldResult, *, dry_run: bool) -> dict[str, Any]:
+    return {
+        "dry_run": dry_run,
+        "removed": list(result.removed),
+        "kept": list(result.kept),
+        "errors": list(result.errors),
+        "libraries": sorted(result.libraries),
+    }
 
 
 def _refresh_now(settings: Settings, store: SqliteStateStore, logger) -> bool:
@@ -349,7 +399,7 @@ def _sweep_lines(result: SweepResult, *, grace: float) -> list[str]:
 
 def _cmd_sweep(args: argparse.Namespace) -> int:
     settings = _load(args)
-    configure(settings)
+    logger = configure(settings)
     store = _open_store(settings)
     lock = _lock(settings)
     if not lock.acquire():
@@ -374,10 +424,16 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
         if grace > 0 and sweeper.pending:
             _stop_event().wait(grace)
             result = sweeper.sweep(grace_s=grace, force_tree=True)
+        folds = _complete_folds(settings, store, dry_run)
         lines = [f"media-forge {__version__}  {'dry run' if dry_run else 'apply'}"]
         lines += _sweep_lines(result, grace=grace)
-        _emit(args, _sweep_payload(result, dry_run=dry_run), lines)
-        return EXIT_OK if not result.errors else EXIT_PROBLEMS
+        lines += _fold_lines(folds, dry_run=dry_run)
+        payload = _sweep_payload(result, dry_run=dry_run)
+        payload["folds"] = _fold_payload(folds, dry_run=dry_run)
+        if folds.removed and not dry_run and _refresh_now(settings, store, logger):
+            lines.append("jellyfin: refresh requested")
+        _emit(args, payload, lines)
+        return EXIT_OK if not result.errors and not folds.errors else EXIT_PROBLEMS
     finally:
         store.close()
         lock.release()
@@ -839,6 +895,280 @@ def _cmd_anime_seasons(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_anime_layout(args: argparse.Namespace) -> int:
+    """Derive ``plugins/anime_derived.json`` from MAL identity and the snapshot.
+
+    Nothing here is hand-built: every source folder's anime id comes from the
+    downloader's own page payload, its position inside its show from the pinned
+    AniBridge mapping snapshot, and the season list itself from TMDB.  A folder
+    that cannot be placed is a row in the report, never a guess.
+    """
+    settings = _load(args)
+    repo = settings.repo_root
+    cache = Path(args.cache) if args.cache else repo / "state" / "cache"
+    try:
+        source = Path(args.source) if args.source else _anime_source(settings)
+    except ConfigError as exc:
+        print(f"source: {exc}", file=sys.stderr)
+        return EXIT_CONFIG
+    library = Path(args.library) if args.library else _anime_library(repo)
+    if library is None:
+        print(
+            "no library.json: pass --library or set MF_ANIME_LIBRARY to the "
+            "downloader's cache/library.json",
+            file=sys.stderr,
+        )
+        return EXIT_CONFIG
+    out = Path(args.out) if args.out else repo / "plugins" / "anime_derived.json"
+    snapshot_path = (
+        Path(args.snapshot) if args.snapshot else cache / "anibridge" / "mappings.json"
+    )
+    try:
+        generated = (
+            datetime.strptime(args.date, "%Y-%m-%d").date()
+            if args.date
+            else datetime.now().date()
+        )
+    except ValueError:
+        print(f"bad --date {args.date!r}: want YYYY-MM-DD", file=sys.stderr)
+        return EXIT_CONFIG
+
+    try:
+        snapshot = anibridge.load(
+            snapshot_path,
+            pinned=not args.allow_unpinned,
+            today=generated,
+        )
+    except anibridge.SnapshotError as exc:
+        print(f"snapshot: {exc}", file=sys.stderr)
+        return EXIT_CONFIG
+
+    pages = anime_identity.Pages(cache / "animeunity", refresh=args.refresh)
+    try:
+        folders, refused = anime_identity.hydrate(source, library, pages)
+    except anime_identity.IdentityError as exc:
+        print(f"source: {exc}", file=sys.stderr)
+        return EXIT_PROBLEMS
+
+    offline = jikan_module.is_offline(repo) or args.offline
+    client = jikan_module.Client(
+        base=jikan_module.base_url(repo),
+        key=jikan_module.api_key(repo),
+        cache=cache / "jikan",
+        offline=offline,
+        refresh=args.refresh,
+    )
+    rows: list[anime_layout.Row] = []
+    releases: list[anime_layout.Release] = []
+    for folder in folders:
+        if folder.mal_id is None and folder.anilist_id is None:
+            status = "arriving" if folder.arriving else "refused"
+            detail = "arriving: no video yet" if folder.arriving else "no anime id"
+            rows.append(
+                anime_layout.Row(
+                    folder.name,
+                    None,
+                    folder.ordinary,
+                    status,
+                    detail,
+                    source_id=folder.source_id,
+                )
+            )
+            continue
+        facts = None
+        proof = _anilist_proof(folder)
+        if folder.mal_id is not None:
+            try:
+                facts = client.facts(folder.mal_id)
+            except jikan_module.JikanError as exc:
+                rows.append(
+                    anime_layout.Row(
+                        folder.name,
+                        folder.mal_id,
+                        folder.ordinary,
+                        "refused",
+                        str(exc),
+                        source_id=folder.source_id,
+                    )
+                )
+                continue
+            proof = _proof(folder, facts)
+        releases.append(
+            anime_layout.Release(
+                folder.name,
+                facts,
+                folder.ordinary,
+                folder.labels,
+                folder.specials,
+                folder.source_id,
+                proof,
+                anilist_id=folder.anilist_id,
+            )
+        )
+    for folder in refused:
+        rows.append(
+            anime_layout.Row(
+                folder.name,
+                None,
+                folder.ordinary,
+                "refused",
+                folder.reason or "refused",
+                source_id=folder.source_id,
+            )
+        )
+
+    try:
+        structure = tmdb_structure.client(repo, cache=cache / "tmdb", refresh=args.refresh)
+    except tmdb_structure.TmdbError as exc:
+        print(f"tmdb: {exc}", file=sys.stderr)
+        return EXIT_CONFIG
+    specials_path = (
+        Path(args.specials) if args.specials else repo / "plugins" / "anime_specials.json"
+    )
+    try:
+        specials = tvdb_specials.load(specials_path)
+    except tvdb_specials.SpecialsError as exc:
+        print(f"specials: {exc}", file=sys.stderr)
+        return EXIT_CONFIG
+    layout = anime_layout.derive(
+        releases, snapshot, structure, extra=rows, tvdb=specials
+    )
+    data = anime_layout.render_document(layout, generated=generated)
+
+    if args.check:
+        try:
+            current = out.read_bytes()
+        except FileNotFoundError:
+            current = b""
+        changed = current != data
+        written = False
+    else:
+        changed = anime_layout.write(out, data)
+        written = changed
+
+    report_path = Path(args.report) if args.report else None
+    if report_path is not None:
+        text = anime_layout.report(
+            layout, generated=generated, source=str(source), library=str(library)
+        )
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(text, encoding="utf-8")
+
+    refusals = [row for row in layout.refusals]
+    arrivals = [row for row in layout.rows if row.status == "arriving"]
+    counts = Counter(row.status for row in layout.rows)
+    lines = [
+        f"source     {source}  {len(folders)} folder(s), "
+        f"{sum(1 for folder in folders if folder.mal_id)} with a MAL id",
+        f"library    {library}",
+        f"snapshot   {snapshot_path}  {anibridge.summary(snapshot)}",
+        f"layout     {out}  {len(layout.entries)} entrie(s) in {len(layout.tiles)} tile(s)"
+        + ("  (rewrote)" if written else "  (already current)")
+        + ("  (stale)" if args.check and changed else ""),
+        f"api        jikan {client.requests} new / {client.cached} cached, "
+        f"tmdb {structure.requests} new / {structure.cached} cached, "
+        f"anime pages {pages.requests} new / {pages.cached} cached",
+        "rows       "
+        + ", ".join(f"{status} {count}" for status, count in sorted(counts.items())),
+    ]
+    for row in refusals:
+        lines.append(f"  refused  {row.folder}: {row.detail}")
+    for row in arrivals:
+        lines.append(f"  arriving {row.folder}")
+    payload = {
+        "source": str(source),
+        "library": str(library),
+        "layout": str(out),
+        "snapshot": str(snapshot_path),
+        "written": written,
+        "changed": changed,
+        "generated": generated.isoformat(),
+        "anibridge": layout.snapshot,
+        "tiles": [
+            {
+                "tmdb": tile.show.id,
+                "show": tile.show.name,
+                "seasons": [list(pair) for pair in tile.show.seasons],
+                "episodes": tile.show.total,
+                "folders": [
+                    {
+                        "folder": member.release.folder,
+                        "mal": member.release.mal_id,
+                        "position": member.position,
+                        "base": member.base,
+                        "files": member.release.ordinary,
+                        "evidence": member.evidence,
+                    }
+                    for member in tile.members
+                ],
+            }
+            for tile in layout.tiles
+        ],
+        "rows": [
+            {
+                "folder": row.folder,
+                "source_id": row.source_id,
+                "mal": row.mal_id,
+                "proof": row.proof,
+                "files": row.files,
+                "status": row.status,
+                "detail": row.detail,
+                "base": row.base,
+                "where": row.where,
+                "tmdb": row.tmdb,
+                "season": row.season,
+                "evidence": row.evidence,
+            }
+            for row in layout.rows
+        ],
+        "requests": {
+            "jikan": {"new": client.requests, "cached": client.cached},
+            "tmdb": {"new": structure.requests, "cached": structure.cached},
+            "anime_pages": {"new": pages.requests, "cached": pages.cached},
+        },
+    }
+    _emit(args, payload, lines)
+    if args.check and changed:
+        return EXIT_PROBLEMS
+    return EXIT_PROBLEMS if refusals else EXIT_OK
+
+
+def _proof(folder: anime_identity.Folder, facts: jikan_module.Facts) -> str:
+    """The identity chain, in one cell: the page's own id, then the MAL entry it names."""
+    phrases = [phrase for phrase in (facts.title, facts.title_english) if phrase]
+    scored = [(title_score(folder.name, phrase), phrase) for phrase in phrases] or [(0.0, "?")]
+    likeness, phrase = max(scored)
+    return (
+        f"{folder.source_id or '?'} -> MAL {facts.mal_id} {facts.title!r} "
+        f"(folder name matches {phrase!r} at {likeness:.2f})"
+    )
+
+
+def _anilist_proof(folder: anime_identity.Folder) -> str:
+    """The chain for a page that states no MAL id: the AniList id it does state."""
+    return (
+        f"{folder.source_id or '?'} -> anilist:{folder.anilist_id} "
+        f"{folder.name!r} (the site's own payload states no mal_id)"
+    )
+
+
+def _anime_source(settings: Settings) -> Path:
+    """The anime root: the one named ``animeunity``, or the only one there is."""
+    for source in settings.sources:
+        if source.root_id.casefold() == "animeunity":
+            return source.path
+    if len(settings.sources) == 1:
+        return settings.sources[0].path
+    raise ConfigError(
+        "several source roots and none named animeunity: pass --source"
+    )
+
+
+def _anime_library(repo: Path) -> Path | None:
+    configured = merged_env(repo).get("MF_ANIME_LIBRARY", "").strip()
+    return Path(configured) if configured else None
+
+
 def _cmd_posters(args: argparse.Namespace) -> int:
     """Write ``poster.jpg`` beside every title Jellyfin could not resolve, and
     beside every season tile that has no image.
@@ -1098,6 +1428,65 @@ def build_parser() -> argparse.ArgumentParser:
     seasons.add_argument("--fixture", default=None, help="fixture path to read/write")
     seasons.add_argument("--map", default=None, help="map path to write")
     seasons.set_defaults(func=_cmd_anime_seasons)
+
+    layout = sub.add_parser(
+        "anime-layout",
+        help="derive plugins/anime_derived.json from MAL identity and TMDB seasons",
+    )
+    common(layout, sources=False)
+    layout.add_argument(
+        "--source",
+        default=None,
+        help="anime source root (default: the source root named animeunity)",
+    )
+    layout.add_argument(
+        "--library",
+        default=None,
+        help="the downloader's cache/library.json (default: MF_ANIME_LIBRARY)",
+    )
+    layout.add_argument(
+        "--out", default=None, help="layout file to write (default: plugins/anime_derived.json)"
+    )
+    layout.add_argument("--report", default=None, help="markdown report path to write")
+    layout.add_argument(
+        "--cache", default=None, help="cache directory (default: state/cache in the repo)"
+    )
+    layout.add_argument(
+        "--refresh",
+        action="store_true",
+        help="re-fetch every cached answer from Jikan, TMDB and the anime pages",
+    )
+    layout.add_argument(
+        "--offline",
+        action="store_true",
+        help="answer from the cache only, never touch the network",
+    )
+    layout.add_argument(
+        "--check",
+        action="store_true",
+        help="write nothing; exit 1 when the layout on disk is not what this run derives",
+    )
+    layout.add_argument(
+        "--date",
+        default=None,
+        help="generated date to record (default: today); YYYY-MM-DD",
+    )
+    layout.add_argument(
+        "--snapshot",
+        default=None,
+        help="AniBridge mappings.json (default: <cache>/anibridge/mappings.json)",
+    )
+    layout.add_argument(
+        "--specials",
+        default=None,
+        help="measured TheTVDB specials snapshot (default: plugins/anime_specials.json)",
+    )
+    layout.add_argument(
+        "--allow-unpinned",
+        action="store_true",
+        help="accept a snapshot whose sha256 is not the pinned one",
+    )
+    layout.set_defaults(func=_cmd_anime_layout)
 
     posters_cmd = sub.add_parser(
         "posters",

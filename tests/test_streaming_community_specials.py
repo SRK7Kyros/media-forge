@@ -11,6 +11,7 @@ the file, numbers it 1 and leaves the numbered run untouched.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path, PurePath
 
 from mediaforge.models import MediaFile
@@ -35,7 +36,7 @@ def _media(name: str, ino: int, folder: str = FOLDER) -> MediaFile:
     )
 
 
-def _plan(*media: MediaFile):
+def _plan(*media: MediaFile, options: dict[str, str] | None = None):
     plugin = next(
         entry for entry in load_plugins(PLUGIN_DIR) if entry.plugin_id == "streaming_community"
     )
@@ -45,7 +46,7 @@ def _plan(*media: MediaFile):
         root_path=Path("D:/Shows/streaming-community"),
         files=media,
         dirs=(),
-        options={},
+        options=options or {},
     )
     return list(plugin.module.plan(ctx))
 
@@ -60,12 +61,31 @@ def test_a_special_lands_in_season_zero_of_its_show() -> None:
     assert items[1].target.relative == SHOW / "Season 00" / "Solo Leveling (2024) - S00E01.mkv"
 
 
-def test_the_numbered_run_keeps_every_number_it_had() -> None:
+def test_the_numbered_run_keeps_every_number_it_had(tmp_path: Path) -> None:
     """The special is added beside the run, never in place of one of its numbers."""
+    document = tmp_path / "anime_derived.json"
+    document.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "entries": [
+                    {
+                        "folder": "Nana (2006)",
+                        "tmdb": 1,
+                        "base": 0,
+                        "files": 1,
+                        "seasons": [[1, 50]],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
     items = _plan(
         _media("Solo Leveling (2024) - E13 1080p.mkv", 13),
         _media("Solo Leveling (2024) - SP01 1080p.mkv", 14),
         _media("Solo Leveling (2024) - E14 1080p.mkv", 15),
+        options={"MF_ANIME_DERIVED": str(document)},
     )
 
     assert [item.target.relative.name for item in items] == [

@@ -2,11 +2,21 @@
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import PurePath
 
 import pytest
 
-from mediaforge.naming import clone_folder, episode_layout, franchise, movie_layout, parse, sanitize
+from mediaforge import nfo
+from mediaforge.naming import (
+    clone_folder,
+    derived,
+    episode_layout,
+    franchise,
+    movie_layout,
+    parse,
+    sanitize,
+)
 
 
 def test_split_year_reads_the_trailing_year() -> None:
@@ -235,3 +245,45 @@ def test_episode_layout_carries_a_four_digit_run() -> None:
     assert layout.target.relative.name == "Detective Conan (1996) - S01E1280-E1282.mkv"
     _, spec = layout.nfos[0]
     assert dict(spec.elements)["episodenumberend"] == "1282"
+
+
+def test_an_appended_episode_states_its_own_prose_and_both_provider_ids() -> None:
+    meta = derived.AppendedEpisode(
+        season=4,
+        episode=29,
+        title="The Final Chapters Special (1)",
+        plot="The last stand.",
+        aired=date(2023, 3, 4),
+        runtime=61,
+        tmdb=4271770,
+        tvdb=9564553,
+    )
+    layout = episode_layout(
+        "anime",
+        "Attack on Titan (2013)",
+        4,
+        29,
+        ".mkv",
+        None,
+        episode_meta=meta,
+        emit_episode_nfo=True,
+    )
+    relative, spec = layout.nfos[0]
+    assert relative == PurePath(
+        "Attack on Titan (2013)", "Season 04", "Attack on Titan (2013) - S04E29.nfo"
+    )
+    assert spec.elements[:4] == (
+        ("season", "4"),
+        ("episode", "29"),
+        ("title", "The Final Chapters Special (1)"),
+        ("plot", "The last stand."),
+    )
+    assert ("aired", "2023-03-04") in spec.elements
+    assert ("runtime", "61") in spec.elements
+    assert spec.elements[-2] == ("uniqueid", "9564553", (("type", "tvdb"),))
+    assert spec.elements[-1] == ("uniqueid", "4271770", (("type", "tmdb"),))
+    rendered = nfo.render(spec)
+    assert b'<uniqueid type="tvdb">9564553</uniqueid>' in rendered
+    assert b'<uniqueid type="tmdb">4271770</uniqueid>' in rendered
+    assert b'<uniqueid type="tmdb">4271770</uniqueid>' in nfo.render(spec)
+
