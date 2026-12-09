@@ -135,6 +135,7 @@ class Row:
     source_id: str | None = None
     proof: str | None = None
     anilist_id: int | None = None
+    reason: str | None = None
 
     @property
     def identity(self) -> str | None:

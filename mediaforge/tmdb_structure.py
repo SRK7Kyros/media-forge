@@ -101,6 +101,29 @@ class Hit:
     first_air: date | None
 
 
+@dataclass(frozen=True, slots=True)
+class Film:
+    """One TMDB movie hit: an id, the two titles a folder may name it by, its date."""
+
+    id: int
+    title: str
+    original_title: str
+    released: date | None
+
+
+def parse_films(body: object) -> tuple[Film, ...]:
+    """Validate a ``/search/movie`` answer into :class:`Film` candidates."""
+    results = body.get("results") if isinstance(body, dict) else None
+    films: list[Film] = []
+    for row in results or []:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), int):
+            continue
+        title = _text(row.get("title")) or ""
+        original = _text(row.get("original_title")) or title
+        films.append(Film(row["id"], title, original, _day(row.get("release_date"))))
+    return tuple(films[:SEARCH_HITS])
+
+
 def _day(value: object) -> date | None:
     if not isinstance(value, str) or len(value) < 10:
         return None
@@ -251,6 +274,17 @@ class Source:
             )
         return tuple(hits[:SEARCH_HITS])
 
+    def films(self, title: str, year: int | None = None) -> tuple[Film, ...]:
+        """Movie candidates for a title, narrowed to one release year when stated."""
+        params = {"query": title}
+        if year is not None:
+            params["year"] = str(year)
+        try:
+            body = self._get("/search/movie", params)
+        except FixtureError as exc:
+            raise TmdbError(str(exc)) from exc
+        return parse_films(body)
+
     def show(self, show_id: int) -> Show:
         """The show plus one payload per season, cached as a structure.
 
@@ -377,10 +411,12 @@ def client(repo: Path, *, cache: Path, refresh: bool = False) -> Source:
 
 __all__ = [
     "Episode",
+    "Film",
     "Hit",
     "Show",
     "Source",
     "TmdbError",
     "client",
+    "parse_films",
     "parse_show",
 ]

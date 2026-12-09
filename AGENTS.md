@@ -57,6 +57,7 @@ the source in place. **Never call, restore or re-implement that tool.**
 | `plugins/anime_seasons.json` | season-layout snapshots, one entry per mapped show |
 | `plugins/anime_derived.json` | derived layouts, **generated** by `anime-layout`, one entry per source folder |
 | `plugins/anime_specials.json` | measured TheTVDB episode ids for the specials a layout appends |
+| `plugins/anime_refusals.json` | the reviewed refusals `--check` accepts, with their reasons |
 | `service/*.ps1` | boot persistence via Task Scheduler |
 
 ## Conventions
@@ -95,9 +96,13 @@ the source in place. **Never call, restore or re-implement that tool.**
   folder URL, which is animeunity's own**), takes every offset from the pinned
   AniBridge `state/cache/anibridge/mappings.json` (`{"mal:<id>": {"tmdb_show:<id>:s<k>":
   {"<source>": "<target>"}}}`, sha256 `7d3ab8d4…4aba8e`, schema 3.0.3) and writes the
-  file; a second run rewrites the same bytes. `--check` exits 1 on drift **and** on a
-  refusal, so it stays red while `Attack on Titan - The Last Attack (2024)` carries no
-  id on its page. One `tmdb_show` is one tile: the earliest release is the root and
+  file; a second run rewrites the same bytes. A page that states **neither** id is
+  ranked by title instead (`mediaforge/title_identity.py`: TMDB `/search/movie` -> the
+  snapshot's reverse edge -> the MAL entry confirms it, exactly one identity or a
+  refusal - Jikan `/anime?q=` cannot help, it answers HTTP 500 `text index required`).
+  `--check` exits 1 on drift **and** on a refusal that is not in the reviewed
+  `plugins/anime_refusals.json` (a listed refusal keeps printing and stays green; a
+  stale line does not). One `tmdb_show` is one tile: the earliest release is the root and
   owns `tvshow.nfo` (`<tmdbid>` + `<displayorder>aired</displayorder>`), every other
   release carries `merge_into`, writes no `tvshow.nfo`, and does write the tile-wide
   `season.nfo`; `mediaforge/fold_completion.py` removes the clone entries a scoped

@@ -27,8 +27,10 @@ from . import (
     anime_identity,
     anime_layout,
     anime_map,
+    expectations,
     fsutil,
     posters,
+    title_identity,
     tmdb_structure,
     tvdb_specials,
 )
@@ -958,6 +960,11 @@ def _cmd_anime_layout(args: argparse.Namespace) -> int:
         offline=offline,
         refresh=args.refresh,
     )
+    try:
+        structure = tmdb_structure.client(repo, cache=cache / "tmdb", refresh=args.refresh)
+    except tmdb_structure.TmdbError as exc:
+        print(f"tmdb: {exc}", file=sys.stderr)
+        return EXIT_CONFIG
     rows: list[anime_layout.Row] = []
     releases: list[anime_layout.Release] = []
     for folder in folders:
@@ -1006,22 +1013,27 @@ def _cmd_anime_layout(args: argparse.Namespace) -> int:
             )
         )
     for folder in refused:
+        release, why = _by_title(
+            folder, structure=structure, snapshot=snapshot, client=client
+        )
+        if release is not None:
+            releases.append(release)
+            continue
+        detail = folder.reason or "refused"
+        if why:
+            detail = f"{detail}; a title search found no identity: {why}"
         rows.append(
             anime_layout.Row(
                 folder.name,
                 None,
                 folder.ordinary,
                 "refused",
-                folder.reason or "refused",
+                detail,
                 source_id=folder.source_id,
+                reason=folder.reason or detail,
             )
         )
 
-    try:
-        structure = tmdb_structure.client(repo, cache=cache / "tmdb", refresh=args.refresh)
-    except tmdb_structure.TmdbError as exc:
-        print(f"tmdb: {exc}", file=sys.stderr)
-        return EXIT_CONFIG
     specials_path = (
         Path(args.specials) if args.specials else repo / "plugins" / "anime_specials.json"
     )
@@ -1054,6 +1066,18 @@ def _cmd_anime_layout(args: argparse.Namespace) -> int:
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(text, encoding="utf-8")
 
+    expectations_path = (
+        Path(args.expectations)
+        if args.expectations
+        else repo / "plugins" / "anime_refusals.json"
+    )
+    try:
+        listed = expectations.load(expectations_path)
+    except expectations.ExpectationsError as exc:
+        print(f"expectations: {exc}", file=sys.stderr)
+        return EXIT_CONFIG
+    reviewed = expectations.review(layout.refusals, listed)
+
     refusals = [row for row in layout.refusals]
     arrivals = [row for row in layout.rows if row.status == "arriving"]
     counts = Counter(row.status for row in layout.rows)
@@ -1068,11 +1092,19 @@ def _cmd_anime_layout(args: argparse.Namespace) -> int:
         f"api        jikan {client.requests} new / {client.cached} cached, "
         f"tmdb {structure.requests} new / {structure.cached} cached, "
         f"anime pages {pages.requests} new / {pages.cached} cached",
+        f"expected   {expectations_path}  {len(listed)} reviewed refusal(s)",
         "rows       "
         + ", ".join(f"{status} {count}" for status, count in sorted(counts.items())),
     ]
     for row in refusals:
-        lines.append(f"  refused  {row.folder}: {row.detail}")
+        lines.append(
+            f"  refused  {row.folder}: {row.detail}  [{_verdict(row, reviewed)}]"
+        )
+    for entry in reviewed.stale:
+        lines.append(
+            f"  stale    {entry.folder}: no longer refuses - remove the line "
+            f"from {expectations_path}"
+        )
     for row in arrivals:
         lines.append(f"  arriving {row.folder}")
     payload = {
@@ -1113,6 +1145,7 @@ def _cmd_anime_layout(args: argparse.Namespace) -> int:
                 "files": row.files,
                 "status": row.status,
                 "detail": row.detail,
+                "reason": row.reason,
                 "base": row.base,
                 "where": row.where,
                 "tmdb": row.tmdb,
@@ -1126,11 +1159,73 @@ def _cmd_anime_layout(args: argparse.Namespace) -> int:
             "tmdb": {"new": structure.requests, "cached": structure.cached},
             "anime_pages": {"new": pages.requests, "cached": pages.cached},
         },
+        "expectations": {
+            "path": str(expectations_path),
+            "expected": [entry.folder for entry in reviewed.expected],
+            "unexpected": [row.folder for row in reviewed.unmatched],
+            "changed": [entry.folder for entry, _row in reviewed.changed],
+            "stale": [entry.folder for entry in reviewed.stale],
+            "problems": list(reviewed.problems),
+        },
     }
     _emit(args, payload, lines)
+    if reviewed.problems:
+        return EXIT_PROBLEMS
     if args.check and changed:
         return EXIT_PROBLEMS
-    return EXIT_PROBLEMS if refusals else EXIT_OK
+    return EXIT_OK
+
+
+def _by_title(
+    folder: anime_identity.Folder,
+    *,
+    structure: tmdb_structure.Source,
+    snapshot: anibridge.Snapshot,
+    client: jikan_module.Client,
+) -> tuple[anime_layout.Release | None, str | None]:
+    """Rank the titles a page states into one identity, or say why none was accepted.
+
+    A page that states no title is not searched - there is nothing to rank - and the
+    caller keeps the refusal it already has, with no extra line about a search that
+    never happened.
+    """
+    if not folder.titles:
+        return None, None
+    try:
+        found = title_identity.resolve(
+            folder.titles,
+            folder.kind,
+            folder.year,
+            films=structure.films,
+            snapshot=snapshot,
+            facts=client.facts,
+        )
+    except title_identity.IdentityUnresolved as exc:
+        return None, str(exc)
+    except (jikan_module.JikanError, tmdb_structure.TmdbError) as exc:
+        return None, f"the lookup failed ({exc})"
+    return (
+        anime_layout.Release(
+            folder.name,
+            found.facts,
+            folder.ordinary,
+            folder.labels,
+            folder.specials,
+            folder.source_id,
+            found.proof,
+            anilist_id=found.anilist_id,
+        ),
+        None,
+    )
+
+
+def _verdict(row: anime_layout.Row, reviewed: expectations.Review) -> str:
+    """How the reviewed list reads this refusal, in one word."""
+    if any(entry.folder == row.folder for entry, _row in reviewed.changed):
+        return "reason changed"
+    if any(entry.folder == row.folder for entry in reviewed.expected):
+        return "expected"
+    return "unexpected"
 
 
 def _proof(folder: anime_identity.Folder, facts: jikan_module.Facts) -> str:
@@ -1449,6 +1544,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     layout.add_argument("--report", default=None, help="markdown report path to write")
     layout.add_argument(
+        "--expectations",
+        default=None,
+        help="the reviewed refusal list (default: plugins/anime_refusals.json)",
+    )
+    layout.add_argument(
         "--cache", default=None, help="cache directory (default: state/cache in the repo)"
     )
     layout.add_argument(
@@ -1464,7 +1564,10 @@ def build_parser() -> argparse.ArgumentParser:
     layout.add_argument(
         "--check",
         action="store_true",
-        help="write nothing; exit 1 when the layout on disk is not what this run derives",
+        help=(
+            "write nothing; exit 1 when the layout on disk is not what this run "
+            "derives, or when a refusal is not in the reviewed list"
+        ),
     )
     layout.add_argument(
         "--date",

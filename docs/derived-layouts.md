@@ -42,11 +42,29 @@ exists to prevent.
    AniList has each half (162314 is part 2). Both keys are looked up in the snapshot,
    which is offline data - nothing is hand-built.
 4. Jikan (one request per second, on-disk cache) supplies the kind of release, its
-   published episode count and its aired window. A folder with neither id is a
-   reported `refused`, never a guess.
+   published episode count and its aired window.
+5. A page that states **neither** id is searched by title, never guessed.
+   `mediaforge/title_identity.py` ranks TMDB `/search/movie` candidates against the
+   page's own titles (site title, then `title_ja`, then `title_english`/`title_it`),
+   keeps a film only when the title clears `MIN_TITLE = 0.80`, and maps it back to
+   MAL through the snapshot's reverse edge (`Snapshot.movie_nodes()`: a node that
+   names `tmdb_movie:<id>`), preferring a `mal:` node over an `anilist:` one. The MAL
+   entry must then name the title and be the kind the page states (a `movie` page is
+   never given a TV entry). Exactly one identity must survive: two is `ambiguous`,
+   none keeps the refusal. Measured 2026-12-09: `Attack on Titan - The Last Attack
+   (2024)` -> TMDB film 1333100 -> `mal:59571` 'Shingeki no Kyojin Movie:
+   Kanketsu-hen - The Last Attack' (Movie, 2024-11-08), so that folder is a `single`
+   now, not a refusal.
 
 A name decides only *which folder* is being talked about, and a title that matches
 neither Jikan title is flagged `suspect`.
+
+**MAL is never searched by title.** The configured Jikan instance cannot answer one:
+every `/anime?q=` returns HTTP 500 `text index required for $text query` (its MongoDB
+has no text index; `?letter=`, `?type=movie&year=2024` fail the same way, measured
+2026-12-09), and the public instance is unreachable from this host. So a title may
+*rank* a TMDB candidate and the snapshot supplies the id; a search result never
+becomes an id.
 
 ## Placement: the snapshot's offsets
 
@@ -116,9 +134,18 @@ way and say so in their evidence field:
 **`refused` versus `note`.** A refusal is a folder the run will not place: no
 identity, no snapshot edge it needs, a window the snapshot's widths contradict, or
 two folders claiming one window. A `note` is an observation that costs nothing - a
-MAL count that disagrees with the files on a show that appears nowhere else. Today
-the only refusal is `Attack on Titan - The Last Attack (2024)`: its page carries
-neither id.
+MAL count that disagrees with the files on a show that appears nowhere else. No
+folder refuses today: the one that did, `Attack on Titan - The Last Attack (2024)`,
+is resolved by the title chain above.
+
+A refusal that is *understood survives* in a reviewed list,
+`plugins/anime_refusals.json` (`{folder, reason}`), read by
+`mediaforge/expectations.py`. A listed folder keeps its refusal printed on every run
+with that reason and keeps `--check` green. An unlisted refusal, a listed folder whose
+reason changed, and a listed folder that **no longer** refuses (a stale line) are all
+red: the list must describe the run. The printed `detail` carries the run's evidence -
+what the title search answered - while the reviewed claim is the stable `Row.reason`,
+so a better search sentence never silently stops matching the entry.
 
 ## Specials appended to the end of a season
 
@@ -204,10 +231,11 @@ with one.
 ```
 
 `--check` writes nothing and exits 1 when the document differs from what the run
-derives, or when a refusal exists - so it also fails today, on the one folder that
-has no id. A second run on unchanged inputs rewrites the same bytes and reports
-`(already current)`; that is the idempotence the tests hold. `--out`, `--source`,
-`--library`, `--snapshot`, `--specials` exist for a scoped or alternative run.
+derives, or when a refusal is not in the reviewed list (unlisted, another reason, or
+stale - see *`refused` versus `note`*). `--expectations` names another list. A second
+run on unchanged inputs rewrites the same bytes and reports `(already current)`; that
+is the idempotence the tests hold. `--out`, `--source`, `--library`, `--snapshot`,
+`--specials` exist for a scoped or alternative run.
 
 **Traffic rules.** MAL/Jikan is not in the repo's governed fetch pool: a plain
 retrying client with its own polite limit, `Retry-After` honoured, and an on-disk

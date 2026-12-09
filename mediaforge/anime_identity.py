@@ -6,7 +6,9 @@ on Titan 3`` is a name, not a number); it is read from the downloader's own cach
 (``library.json``, the entry it wrote under ``<root>/<folder>``), then from that
 entry's episode URL, then from the anime page's Inertia payload, which carries
 MAL's id for the title it shows.  A folder that does not resolve is a *reported
-refusal*: no title is ever placed by resemblance.
+refusal*: no title is ever placed by resemblance.  A page that states no id at all
+keeps its own titles, which :mod:`mediaforge.title_identity` may rank API candidates
+with - and may still refuse.
 
 Two other things only the filesystem can answer: how many ordinary episodes the
 folder holds (the window's length) and which files are specials.
@@ -32,6 +34,14 @@ PAGE_RE = re.compile(r"^(?P<base>https?://[^/]+/anime/(?P<slug>[^/]+))/[^/]+$")
 BOOT_MARKER = 'data-page="'
 USER_AGENT = "Mozilla/5.0 (media-forge layout derivation)"
 
+#: The page keys that name a title, in the order a title search should try them:
+#: the site's own name, then MAL's Japanese one, then the alternatives it states.
+TITLE_KEYS = ("title", "title_ja", "title_english", "title_it")
+#: The refusal a page earns when it states neither id.  One string, because the
+#: reviewed expectation list keys on the reason and a reworded message must not
+#: silently stop matching (`docs/derived-layouts.md`).
+NO_PAGE_ID = "the anime page's payload carries no mal_id and no anilist_id"
+
 
 class IdentityError(RuntimeError):
     """A folder's anime id cannot be established from the downloader's records."""
@@ -50,6 +60,9 @@ class Folder:
     labels: tuple[int, ...] = ()
     source_id: str | None = None
     anilist_id: int | None = None
+    titles: tuple[str, ...] = ()
+    kind: str | None = None
+    year: int | None = None
 
     @property
     def arriving(self) -> bool:
@@ -156,27 +169,64 @@ def page_props(document: str) -> dict[str, Any]:
     raise IdentityError("the anime page's Inertia payload is not readable")
 
 
-def anime_ids(document: str) -> tuple[int | None, int | None, dict[str, Any]]:
-    """``props.anime``'s MAL and AniList ids, plus the titles the page states.
+def page_facts(document: str) -> tuple[int | None, int | None, dict[str, Any]]:
+    """``props.anime``'s ids and the titles the page states; either id may be absent.
 
-    The downloader's own payload decides, and it answers one of three ways: a MAL
-    id, a MAL id *and* an AniList id, or - for a title MAL files as one entry and
-    AniList as two - ``mal_id: null`` with the AniList id alone.  Only a page that
-    states neither is refused: the snapshot is keyed by exactly these two.
+    The ids are the identity.  The titles are kept even when both are missing,
+    because a folder with no id is still a named title and a title is the only
+    evidence a search can rank against (:mod:`mediaforge.title_identity`).
     """
     anime = page_props(document).get("anime")
     if not isinstance(anime, dict):
         raise IdentityError("the anime page's payload carries no 'anime' object")
     mal = _positive(anime.get("mal_id"))
     anilist = _positive(anime.get("anilist_id"))
-    if mal is None and anilist is None:
-        raise IdentityError("the anime page's payload carries no mal_id and no anilist_id")
-    titles = {
-        key: anime.get(key)
-        for key in ("title", "title_english", "title_it")
-        if isinstance(anime.get(key), str)
+    facts: dict[str, Any] = {
+        key: anime[key].strip()
+        for key in TITLE_KEYS
+        if isinstance(anime.get(key), str) and anime[key].strip()
     }
+    kind = anime.get("type")
+    if isinstance(kind, str) and kind.strip():
+        facts["kind"] = kind.strip().lower()
+    year = anime.get("year")
+    if isinstance(year, int) and not isinstance(year, bool):
+        facts["year"] = year
+    return mal, anilist, facts
+
+
+def anime_ids(document: str) -> tuple[int | None, int | None, dict[str, Any]]:
+    """``props.anime``'s MAL and AniList ids, plus the titles the page states.
+
+    The downloader's own payload decides, and it answers one of three ways: a MAL
+    id, a MAL id *and* an AniList id, or - for a title MAL files as one entry and
+    AniList as two - ``mal_id: null`` with the AniList id alone.  Only a page that
+    states neither is refused here: the snapshot is keyed by exactly these two.
+    """
+    mal, anilist, titles = page_facts(document)
+    if mal is None and anilist is None:
+        raise IdentityError(NO_PAGE_ID)
     return mal, anilist, titles
+
+
+def titles_of(page: Mapping[str, Any]) -> tuple[str, ...]:
+    """The page's titles in search order, de-duplicated, ready for a title ranker."""
+    found = [
+        page[key].strip()
+        for key in TITLE_KEYS
+        if isinstance(page.get(key), str) and page[key].strip()
+    ]
+    return tuple(dict.fromkeys(found))
+
+
+def kind_of(page: Mapping[str, Any]) -> str | None:
+    kind = page.get("kind")
+    return kind if isinstance(kind, str) and kind else None
+
+
+def year_of(page: Mapping[str, Any]) -> int | None:
+    year = page.get("year")
+    return year if isinstance(year, int) and not isinstance(year, bool) else None
 
 
 def _positive(value: object) -> int | None:
@@ -225,11 +275,11 @@ class Pages:
         spot = self._cache / (_slug(url) + ".json")
         if spot.exists() and not self._refresh:
             try:
-                self.cached += 1
                 document = json.loads(spot.read_text(encoding="utf-8"))
                 mal = _positive(document.get("mal_id"))
                 anilist = _positive(document.get("anilist_id"))
-                if mal is not None or anilist is not None:
+                if mal is not None or anilist is not None or document.get("no_identity") is True:
+                    self.cached += 1
                     return mal, anilist, dict(document)
                 logger.warning("anime page cache %s names no id; refetching", spot)
             except (OSError, ValueError) as exc:
@@ -239,8 +289,14 @@ class Pages:
             document = self._fetch(url, self._timeout)
         except Exception as exc:  # noqa: BLE001 - any transport failure is one refusal
             raise IdentityError(f"{url}: {exc}") from exc
-        mal, anilist, titles = anime_ids(document)
-        stored = {"mal_id": mal, "anilist_id": anilist, "url": url, **titles}
+        mal, anilist, facts = page_facts(document)
+        stored = {
+            "mal_id": mal,
+            "anilist_id": anilist,
+            "url": url,
+            "no_identity": mal is None and anilist is None,
+            **facts,
+        }
         try:
             spot.parent.mkdir(parents=True, exist_ok=True)
             spot.write_text(json.dumps(stored, ensure_ascii=False), encoding="utf-8")
@@ -288,34 +344,43 @@ def hydrate(
         try:
             _key, value = entry(entries, path.name)
             url = page(value)
-            mal, anilist, _titles = pages.read(url)
+            mal, anilist, page_document = pages.read(url)
         except IdentityError as exc:
             refused.append(Folder(path.name, path, None, ordinary, specials, str(exc), labels))
             continue
-        folders.append(
-            Folder(
-                path.name,
-                path,
-                mal,
-                ordinary,
-                specials,
-                labels=labels,
-                source_id=url.rsplit("/", 1)[-1],
-                anilist_id=anilist,
+        identity = {
+            "source_id": url.rsplit("/", 1)[-1],
+            "anilist_id": anilist,
+            "titles": titles_of(page_document),
+            "kind": kind_of(page_document),
+            "year": year_of(page_document),
+        }
+        if mal is None and anilist is None:
+            refused.append(
+                Folder(
+                    path.name, path, None, ordinary, specials, NO_PAGE_ID, labels, **identity
+                )
             )
-        )
+            continue
+        folders.append(Folder(path.name, path, mal, ordinary, specials, labels=labels, **identity))
     return folders, refused
 
 
 __all__ = [
     "Folder",
     "IdentityError",
+    "NO_PAGE_ID",
     "Pages",
+    "TITLE_KEYS",
     "anime_ids",
     "census",
     "entry",
     "hydrate",
+    "kind_of",
     "mal_id",
     "page",
+    "page_facts",
     "page_props",
+    "titles_of",
+    "year_of",
 ]

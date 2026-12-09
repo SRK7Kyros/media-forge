@@ -1,0 +1,7 @@
+{
+  "$meta": {
+    "why": "Refusals anime-layout understands and accepts. A listed folder keeps its refusal printed on every run and keeps `--check` green; any other refusal, a changed reason, or a line whose folder no longer refuses fails the check. Read by mediaforge/expectations.py; explained in docs/derived-layouts.md.",
+    "reviewed": "2026-12-09"
+  },
+  "expected": []
+}

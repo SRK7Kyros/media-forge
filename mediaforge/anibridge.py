@@ -246,6 +246,19 @@ class Snapshot:
         """The node one identity names: ``"anilist:162314"``, or a MAL id."""
         return self.nodes.get(identity(key))
 
+    def movie_nodes(self) -> dict[int, tuple[str, ...]]:
+        """TMDB film id -> every identity whose node names it (the reverse edge).
+
+        The file is written forward - a MAL entry names its TMDB film - so a folder
+        that states no id needs the direction the file does not have.  Built from the
+        parsed nodes, so it can only name an identity the snapshot itself states.
+        """
+        index: dict[int, list[str]] = {}
+        for key, node in self.nodes.items():
+            for movie in node.movies:
+                index.setdefault(movie, []).append(key)
+        return {movie: tuple(sorted(keys)) for movie, keys in index.items()}
+
     def window(self, key: str | int, show: Show, labels: Sequence[int]) -> Window:
         """Place this folder's labels inside ``show``, or raise :class:`EdgeError`.
 
