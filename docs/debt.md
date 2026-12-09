@@ -40,8 +40,9 @@ mechanism, or by the plugin skipping a write whose item is gone.
 **D3 - 42 episodes have an Intro and no Outro, cut off mid-pass and never retried.**
 `Fairy Tail (2009)` S02 E34-E48 (15) and S03 E28-S54 (27). The plugin did look at every
 one: all 426 episodes the fold re-created got an Intro fingerprint and then a credits
-`Fingerprinting [986.1, 1436.1]` line, and the whole day's log carries **zero**
-`IntroSkipper` ERR/WRN lines. The 42 enter that credits stage in one burst,
+fingerprint over the episode's last ~450 s (`Fingerprinting [986, 1436]`, window start
+985.9-1013.6 s), and the whole day's log carries **zero** `IntroSkipper` ERR/WRN lines.
+The 42 enter that credits stage in one burst,
 **15:50:17-15:54:55**, and in that same batch the stage takes **7 m 34 s - 9 m 49 s**
 end to end (n=62, p50 8 m 50 s; the two of the 42 that got further took 579 s and 533 s),
 so all of them were still inside it when Jellyfin logged `Sending shutdown
