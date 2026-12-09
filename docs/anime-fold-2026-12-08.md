@@ -1,9 +1,8 @@
 # One tile per anime: the fold plan (2026-12-08)
 
-Status: **plan only, not applied.** The clone tree is unchanged by this document.
-Stage 1 (posters and identity) is applied. Stage 2's code path (`merge_into`) is
-implemented and its scoped Haikyu!! plan is measured below; the apply itself waits
-for Kyros's go.
+Status: **stage 2 applied to Haikyu!! (2026-12-09); the other six shows still
+plan-only.** Stage 1 (posters and identity) is applied. The Haikyu!! apply, its
+read-back and the one gap it exposed are recorded in "Applied: Haikyu!!" below.
 
 Companion data: `docs/anime-fold-plan-2026-12-08.csv` — one row per media file of
 the seven shows, 819 rows, with the current clone path, the target clone path,
@@ -185,6 +184,39 @@ nothing written. The exact source → target pairing is in
 `C:\ProgramData\media-forge\proof\2026-12-08-tile-identity\plan-haikyu-4p2-pairs.txt`;
 the op list in `plan-haikyu-4p2.txt`; the plan-equals-sync probe on a scratch tree
 in `merge_probe.py` / `merge_probe.out.txt`.
+
+## Applied: Haikyu!! season 4, 2026-12-09
+
+`python -m mediaforge sync --only "Haikyu!! 4 Part 2" --apply` (12:2x local):
+**52 ops, exit 0** — created 12, nfo_written 12, pruned 28, the other root
+unchanged. A re-`plan` straight after reported **0 ops / unchanged** on both
+roots, so the run is idempotent and the plan is what the sync did.
+
+Clone tree now: `Haikyu!! (2014)` 25/25/10/25 = **85 links**, every Season 04 row
+pointing where it should (E01-E13 at `Haikyu!! 4 (2020)`, E14-E25 at
+`Haikyu!! 4 Part 2 (2020)`). `Haikyu!! 4 Part 2 (2020)` is gone.
+
+Jellyfin, after one scan of the Anime library (HTTP 204, visible in 10 s): one
+series item (`Haikyu!! L'asso del volley`) with **85 episodes and 25 in season 4**;
+the part tile no longer exists. Segment rows landed exactly as predicted: the 13
+episodes that did not move kept **13 Intro + 13 Outro**; the 12 that moved have
+no rows until IntroSkipper re-analyses them.
+
+**The one gap: an emptied tile folder survives if art is left in it.**
+`Stage 1`'s `posters` had written `poster.jpg` into `Haikyu!! 4 Part 2 (2020)`,
+so the folder was not empty when its `DIR_PRUNE` ran. The reconciler answered
+`not empty` — correctly, because a file the database does not claim is never
+pruned — but **the run summary does not surface that outcome**, and
+`liveness.prune_empty_library_dirs` treats any file outside `FOLDER_NFOS` as
+"still has content", so no later sweep removes it either. Left alone this is a
+series item with zero episodes: the exact ghost tile the fold exists to delete.
+Here the poster and the folder were removed by hand after the sync.
+
+So, for the remaining six shows: a part tile that `posters` gave art to will
+leave that folder behind, and nothing reports it. Two honest options, either is
+fine and neither is applied yet — delete the part folder's `poster.jpg` before
+its scoped sync, or teach `prune_empty_library_dirs` that `poster.jpg` is art
+this tool wrote (and let the same pass remove it). The second is the real fix.
 
 ## Not in this plan
 
