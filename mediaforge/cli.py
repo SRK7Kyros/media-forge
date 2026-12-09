@@ -840,13 +840,15 @@ def _cmd_anime_seasons(args: argparse.Namespace) -> int:
 
 
 def _cmd_posters(args: argparse.Namespace) -> int:
-    """Write ``poster.jpg`` beside every title Jellyfin could not resolve.
+    """Write ``poster.jpg`` beside every title Jellyfin could not resolve, and
+    beside every season tile that has no image.
 
     The target list is the server's own answer - an item whose ``ProviderIds``
-    is empty - so a library where every title resolves is reported and nothing
-    is fetched. TMDB is the only network call; ``--dry-run`` resolves and names
-    the title it would use, and writes nothing. A folder that already holds a
-    poster is ``kept``: only ``--refresh`` rewrites one.
+    is empty, and a Season item whose ``ImageTags`` carries no ``Primary`` - so a
+    library where everything resolves is reported and nothing is fetched. TMDB is
+    the only network call; ``--dry-run`` resolves and names the title it would
+    use, and writes nothing. A folder that already holds a poster is ``kept``:
+    only ``--refresh`` rewrites one.
     """
     settings = _load(args)
     if not settings.jellyfin_api_key:
@@ -877,11 +879,13 @@ def _cmd_posters(args: argparse.Namespace) -> int:
             )
             continue
         try:
-            items = client.library_items(library_id)
+            items = client.library_items(library_id, kinds="Series,Movie,Season")
         except JellyfinError as exc:
             print(f"cannot read the {library} item list: {exc}", file=sys.stderr)
             return EXIT_UNREACHABLE
-        targets.extend(posters.targets(library, items, settings.library_path(library)))
+        root = settings.library_path(library)
+        targets.extend(posters.targets(library, items, root))
+        targets.extend(posters.season_targets(library, items, root))
 
     if args.only:
         needle = str(args.only).casefold()
@@ -895,7 +899,7 @@ def _cmd_posters(args: argparse.Namespace) -> int:
         _emit(
             args,
             {"targets": 0, "outcomes": [], "ok": True},
-            ["posters      nothing to do: every item Jellyfin lists has a provider id"],
+            ["posters      nothing to do: every title resolves and every season has an image"],
         )
         return EXIT_OK
 
@@ -932,11 +936,13 @@ def _cmd_posters(args: argparse.Namespace) -> int:
     )
     if args.dry_run:
         summary += "  (dry run: nothing written)"
-    lines = [
-        f"poster  {outcome.status:<12} {outcome.target.library}/{outcome.target.folder.name}"
-        f"  {outcome.detail}"
-        for outcome in outcomes
-    ]
+    lines: list[str] = []
+    for outcome in outcomes:
+        target = outcome.target
+        where = target.folder.name
+        if target.season is not None:
+            where = f"{target.folder.parent.name}/{target.folder.name}"
+        lines.append(f"poster  {outcome.status:<12} {target.library}/{where}  {outcome.detail}")
     bad = (posters.NO_MATCH, posters.NO_ART, posters.FAILED)
     _emit(
         args,

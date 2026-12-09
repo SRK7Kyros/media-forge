@@ -1,9 +1,9 @@
 """The poster command's contract, with no server and no network.
 
-The three pieces that matter: which folders are targets (only the ones Jellyfin
-could not resolve, only inside the clone), which TMDB answer is confident enough
-to be that folder's poster, and that an existing poster is never replaced by a
-plain run.
+The pieces that matter: which folders are targets (only the ones Jellyfin could
+not resolve, only inside the clone), which season a blank season tile may take
+its art from, which TMDB answer is confident enough to be that folder's poster,
+and that an existing poster is never replaced by a plain run.
 """
 
 from __future__ import annotations
@@ -38,8 +38,9 @@ def _entry(
     year: str = "2019",
     poster: str | None = "/poster.jpg",
     popularity: float = 10.0,
+    tmdb_id: int = 1429,
 ) -> dict:
-    entry: dict = {"media_type": kind, "popularity": popularity}
+    entry: dict = {"media_type": kind, "popularity": popularity, "id": tmdb_id}
     entry["name" if kind == "tv" else "title"] = name
     entry["first_air_date" if kind == "tv" else "release_date"] = f"{year}-01-01"
     entry["poster_path"] = poster
@@ -47,16 +48,71 @@ def _entry(
 
 
 class FakeTmdb:
-    """``/search/multi`` answered from a dict keyed by the query it was given."""
+    """``/search/multi`` from a dict keyed by the query, ``/tv/{id}`` from its own."""
 
-    def __init__(self, answers: Mapping[str, list[dict]] | None = None) -> None:
+    def __init__(
+        self,
+        answers: Mapping[str, list[dict]] | None = None,
+        shows: Mapping[str, dict] | None = None,
+    ) -> None:
         self.answers = dict(answers or {})
+        self.shows = dict(shows or {})
         self.queries: list[str] = []
+        self.paths: list[str] = []
 
     def __call__(self, path: str, params: Mapping[str, str]) -> dict:
+        self.paths.append(path)
+        if path.startswith("/tv/"):
+            return self.shows[path.split("/")[2]]
         assert path == "/search/multi", f"unexpected TMDB path {path}"
         self.queries.append(params["query"])
         return {"results": self.answers.get(params["query"], [])}
+
+
+def _show(
+    name: str,
+    seasons: list[tuple[int, str, str, str | None]],
+    *,
+    poster: str | None = "/show.jpg",
+    year: str = "2013",
+) -> dict:
+    return {
+        "name": name,
+        "first_air_date": f"{year}-04-07",
+        "poster_path": poster,
+        "seasons": [
+            {"season_number": number, "name": label, "air_date": air, "poster_path": art}
+            for number, label, air, art in seasons
+        ],
+    }
+
+
+def _season_item(
+    name: str,
+    folder: Path,
+    *,
+    index: int,
+    series_id: str = "s" * 32,
+    has_image: bool = False,
+    kind: str = "Season",
+) -> LibraryItem:
+    return LibraryItem(
+        item_id="0" * 31 + "1",
+        name=name,
+        kind=kind,
+        path=str(folder),
+        provider_ids=(),
+        has_image=has_image,
+        series_id=series_id,
+        index_number=index,
+    )
+
+
+def _season_target(tmp_path: Path, title: str, index: int, **kwargs) -> posters.Target:
+    parent = tmp_path / title
+    folder = parent / f"Season {index:02d}"
+    folder.mkdir(parents=True, exist_ok=True)
+    return posters.Target(library="anime", name=parent.name, folder=folder, season=index, **kwargs)
 
 
 def _target(tmp_path: Path, folder_name: str) -> posters.Target:
@@ -237,6 +293,281 @@ def test_one_failing_title_does_not_stop_the_run(tmp_path: Path) -> None:
 
     assert [outcome.status for outcome in outcomes] == [posters.FAILED, posters.WROTE]
     assert (second.folder / "poster.jpg").read_bytes() == JPEG
+
+
+def test_a_season_with_an_image_is_never_a_target(tmp_path: Path) -> None:
+    root = tmp_path / "Anime"
+    folder = root / "Bleach (2004)" / "Season 01"
+    folder.mkdir(parents=True)
+
+    items = [_season_item("Season 1", folder, index=1, has_image=True)]
+
+    assert posters.season_targets("anime", items, root) == []
+
+
+def test_a_season_without_an_image_is_a_target_that_keeps_its_number_and_show(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "Anime"
+    folder = root / "Jujutsu Kaisen (2020)" / "Season 02"
+    folder.mkdir(parents=True)
+    parent = LibraryItem(
+        item_id="p" * 32,
+        name="Jujutsu Kaisen",
+        kind="Series",
+        path=str(folder.parent),
+        provider_ids=("Tmdb",),
+        tmdb_id="95479",
+    )
+    outside = tmp_path / "elsewhere" / "Some Show (2020)" / "Season 01"
+    outside.mkdir(parents=True)
+
+    items = [
+        parent,
+        _season_item("Season 2", folder, index=2, series_id="p" * 32),
+        _season_item("Season 1", outside, index=1),
+        _season_item("Season 1", folder.parent / "Season 01", index=1, has_image=True),
+    ]
+
+    found = posters.season_targets("anime", items, root)
+
+    assert [(target.folder, target.season, target.series_tmdb) for target in found] == [
+        (folder, 2, "95479")
+    ]
+
+
+def test_a_season_folder_that_links_out_of_the_clone_is_refused(tmp_path: Path) -> None:
+    root = tmp_path / "Anime"
+    root.mkdir()
+    physical = tmp_path / "D-Shows" / "Some Show (2020)" / "Season 01"
+    physical.mkdir(parents=True)
+    linked = root / "Some Show (2020)" / "Season 01"
+    linked.parent.mkdir()
+    try:
+        linked.symlink_to(physical, target_is_directory=True)
+    except OSError:
+        pytest.skip("this account cannot create symbolic links")
+
+    items = [_season_item("Season 1", linked, index=1)]
+
+    assert posters.season_targets("anime", items, root) == []
+
+
+def test_a_season_under_a_film_parent_never_borrows_the_film_poster(tmp_path: Path) -> None:
+    root = tmp_path / "Anime"
+    folder = root / "Haikyu!! Movie - The Dumpster Battle (2024)" / "Season 01"
+    folder.mkdir(parents=True)
+    parent = LibraryItem(
+        item_id="p" * 32,
+        name="Haikyu!! Movie - The Dumpster Battle",
+        kind="Movie",
+        path=str(folder.parent),
+        provider_ids=("Tmdb",),
+        tmdb_id="1218925",
+    )
+    items = [parent, _season_item("Season 1", folder, index=1, series_id="p" * 32)]
+    tmdb = FakeTmdb()
+
+    target = posters.season_targets("anime", items, root)[0]
+    outcome = posters.apply([target], fetch_json=tmdb, fetch_bytes=lambda url: JPEG)[0]
+
+    assert target.film is True
+    assert target.series_tmdb == ""
+    assert outcome.status == posters.NO_ART
+    assert "film" in outcome.detail
+    assert tmdb.paths == [], "a film id must never be asked of the tv endpoint"
+    assert not (folder / "poster.jpg").exists()
+
+
+def test_a_season_is_written_the_poster_of_its_own_tmdb_season(tmp_path: Path) -> None:
+    target = _season_target(tmp_path, "Attack on Titan - The Final Season (2020)", 1)
+    tmdb = FakeTmdb(
+        {"Attack on Titan - The Final Season": [_entry("Attack on Titan", year="2013")]},
+        {
+            "1429": _show(
+                "Attack on Titan",
+                [
+                    (1, "Season 1", "2013-04-07", "/s1.jpg"),
+                    (4, "The Final Season", "2020-12-07", "/s4.jpg"),
+                ],
+            )
+        },
+    )
+    asked: list[str] = []
+
+    outcome = posters.apply(
+        [target], fetch_json=tmdb, fetch_bytes=lambda url: asked.append(url) or JPEG
+    )[0]
+
+    assert outcome.status == posters.WROTE
+    assert asked == [posters.IMAGE_URL.format(path="/s4.jpg")], "never the show's own poster"
+    assert (target.folder / "poster.jpg").read_bytes() == JPEG
+
+
+def test_the_season_a_folder_names_is_chosen_over_the_one_sharing_its_year(
+    tmp_path: Path,
+) -> None:
+    seasons = [
+        (1, "Unwavering Resolve Arc", "2019-04-06", "/s1.jpg"),
+        (2, "Mugen Train Arc", "2021-10-10", "/s2.jpg"),
+        (3, "Entertainment District Arc", "2021-12-05", "/s3.jpg"),
+    ]
+    show = _show("Demon Slayer: Kimetsu no Yaiba", seasons, year="2019")
+    asked: list[str] = []
+    for title, expected in (
+        ("Demon Slayer - Kimetsu no Yaiba Entertainment District Arc (2021)", "/s3.jpg"),
+        ("Demon Slayer - Kimetsu no Yaiba Mugen Train Arc (2021)", "/s2.jpg"),
+    ):
+        target = _season_target(tmp_path, title, 1)
+        tmdb = FakeTmdb({posters.split_year(title)[0]: [_entry(show["name"])]}, {"1429": show})
+        posters.apply([target], fetch_json=tmdb, fetch_bytes=lambda url: asked.append(url) or JPEG)
+        assert asked[-1].endswith(expected), f"{title} took the wrong season"
+
+
+def test_a_folder_that_claims_a_season_tmdb_lacks_is_left_blank(tmp_path: Path) -> None:
+    """Measured 2026-12-09: TMDB files Solo Leveling as one season, so its folder
+    that says "2" has nothing of its own - and season 1's art is not a substitute."""
+    target = _season_target(tmp_path, "Solo Leveling 2 - Arise from the Shadow (2025)", 1)
+    tmdb = FakeTmdb(
+        {"Solo Leveling": [_entry("Solo Leveling", year="2024")]},
+        {"1429": _show("Solo Leveling", [(0, "Specials", "2024-02-25", "/s0.jpg"),
+                                      (1, "Solo Leveling", "2024-01-05", "/s1.jpg")])},
+    )
+
+    outcome = posters.apply([target], fetch_json=tmdb, fetch_bytes=lambda url: JPEG)[0]
+
+    assert outcome.status == posters.NO_ART
+    assert not (target.folder / "poster.jpg").exists()
+
+
+def test_a_resolved_parent_whose_number_tmdb_does_not_list_is_left_blank(
+    tmp_path: Path,
+) -> None:
+    target = _season_target(tmp_path, "Blue Lock (2022)", 2, series_tmdb="131041")
+    tmdb = FakeTmdb(
+        shows={"131041": _show("BLUE LOCK", [(1, "Season 1", "2022-10-09", "/s1.jpg")])}
+    )
+
+    outcome = posters.apply([target], fetch_json=tmdb, fetch_bytes=lambda url: JPEG)[0]
+
+    assert outcome.status == posters.NO_ART
+    assert tmdb.paths == ["/tv/131041"], "the server's own id is asked, and nothing else"
+    assert not (target.folder / "poster.jpg").exists()
+
+
+def test_a_season_tmdb_has_no_poster_for_writes_nothing_rather_than_the_show(
+    tmp_path: Path,
+) -> None:
+    target = _season_target(
+        tmp_path, "Fairy Tail - 100 Years Quest (2024)", 0, series_tmdb="248947"
+    )
+    tmdb = FakeTmdb(
+        shows={
+            "248947": _show(
+                "FAIRY TAIL 100 YEARS QUEST",
+                [(0, "Specials", "2024-10-06", None), (1, "Season 1", "2024-07-07", "/s1.jpg")],
+            )
+        }
+    )
+
+    outcome = posters.apply([target], fetch_json=tmdb, fetch_bytes=lambda url: JPEG)[0]
+
+    assert outcome.status == posters.NO_ART
+    assert "no poster" in outcome.detail
+    assert not (target.folder / "poster.jpg").exists()
+
+
+def test_a_season_poster_that_is_the_show_poster_is_refused(tmp_path: Path) -> None:
+    target = _season_target(tmp_path, "Bleach (2004)", 1)
+    tmdb = FakeTmdb(
+        {"Bleach": [_entry("Bleach", year="2004")]},
+        {"1429": _show("Bleach", [(1, "Season 1", "2004-10-05", "/show.jpg")], poster="/show.jpg")},
+    )
+
+    outcome = posters.apply([target], fetch_json=tmdb, fetch_bytes=lambda url: JPEG)[0]
+
+    assert outcome.status == posters.NO_ART
+    assert "show's own poster" in outcome.detail
+    assert not (target.folder / "poster.jpg").exists()
+
+
+def test_the_folder_year_is_the_last_resort_for_a_season(tmp_path: Path) -> None:
+    target = _season_target(tmp_path, "Bleach (2004)", 1)
+    tmdb = FakeTmdb(
+        {"Bleach": [_entry("Bleach", year="2004")]},
+        {
+            "1429": _show(
+                "Bleach",
+                [
+                    (1, "Season 1", "2004-10-05", "/s1.jpg"),
+                    (2, "Season 2", "2006-01-01", "/s2.jpg"),
+                ],
+            )
+        },
+    )
+    asked: list[str] = []
+
+    outcome = posters.apply(
+        [target], fetch_json=tmdb, fetch_bytes=lambda url: asked.append(url) or JPEG
+    )[0]
+
+    assert outcome.status == posters.WROTE
+    assert asked[-1].endswith("/s1.jpg")
+
+
+def test_a_season_folder_that_already_holds_a_poster_is_kept(tmp_path: Path) -> None:
+    """The server's ImageTags only catch up on a rescan, so a second run must not
+    download the file it wrote a minute ago."""
+    target = _season_target(tmp_path, "Attack on Titan - The Final Season (2020)", 1)
+    (target.folder / "poster.jpg").write_bytes(JPEG)
+    tmdb = FakeTmdb()
+
+    outcome = posters.apply([target], fetch_json=tmdb, fetch_bytes=lambda url: JPEG)[0]
+
+    assert outcome.status == posters.KEPT
+    assert tmdb.paths == []
+
+
+def test_the_season_a_folder_claims_ignores_a_part_number() -> None:
+    assert posters.season_ordinal("Haikyu!! 4 Part 2") == 4
+    assert posters.season_ordinal("Jujutsu Kaisen 3 - The Culling Game Part 1") == 3
+    assert posters.season_ordinal("Attack on Titan - The Final Season Part 2") is None
+    assert posters.season_ordinal("Mob Psycho 100") is None
+
+
+def test_a_season_item_carries_its_image_state_series_and_number() -> None:
+    payload = json.dumps(
+        {
+            "Items": [
+                {
+                    "Id": "1",
+                    "Name": "Season 2",
+                    "Type": "Season",
+                    "Path": "D:\\Media\\Jellyfin\\Anime\\Jujutsu Kaisen (2020)\\Season 02",
+                    "SeriesId": "abc",
+                    "IndexNumber": 2,
+                    "ProviderIds": {"Tmdb": "1234"},
+                },
+                {
+                    "Id": "2",
+                    "Name": "Season 1",
+                    "Type": "Season",
+                    "Path": "D:\\Media\\Jellyfin\\Anime\\Bleach (2004)\\Season 01",
+                    "SeriesId": "abc",
+                    "IndexNumber": 1,
+                    "ImageTags": {"Primary": "deadbeef"},
+                },
+            ]
+        }
+    )
+
+    items = parse_library_items(payload)
+
+    assert [(item.has_image, item.series_id, item.index_number) for item in items] == [
+        (False, "abc", 2),
+        (True, "abc", 1),
+    ]
+    assert items[0].tmdb_id == "1234"
 
 
 def test_provider_ids_are_parsed_from_the_items_payload() -> None:

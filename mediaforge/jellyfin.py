@@ -44,7 +44,9 @@ class LibraryItem:
     An empty ``provider_ids`` is the server saying it could not resolve the
     title at all - which is what an arc, a part or a film in a tv library looks
     like to its search - and is therefore the only reliable way to find the
-    tiles that will have no artwork.
+    tiles that will have no artwork. ``has_image`` is the other half: a season
+    can be resolved and still show nothing, so the server's own ``ImageTags``
+    is what decides whether a tile is blank, never the presence of an id.
     """
 
     item_id: str
@@ -52,6 +54,10 @@ class LibraryItem:
     kind: str
     path: str
     provider_ids: tuple[str, ...]
+    has_image: bool = True
+    series_id: str = ""
+    index_number: int | None = None
+    tmdb_id: str = ""
 
 
 def normalise_location(path: str) -> str:
@@ -108,6 +114,7 @@ def _library_items(body: dict) -> list[LibraryItem]:
         path = str(entry.get("Path") or "").strip()
         if not path:
             continue
+        index = entry.get("IndexNumber")
         found.append(
             LibraryItem(
                 item_id=str(entry.get("Id") or ""),
@@ -117,6 +124,10 @@ def _library_items(body: dict) -> list[LibraryItem]:
                 provider_ids=tuple(
                     sorted(str(key) for key in (entry.get("ProviderIds") or {}))
                 ),
+                has_image=bool((entry.get("ImageTags") or {}).get("Primary")),
+                series_id=str(entry.get("SeriesId") or ""),
+                index_number=index if isinstance(index, int) else None,
+                tmdb_id=str((entry.get("ProviderIds") or {}).get("Tmdb") or ""),
             )
         )
     return found
@@ -207,20 +218,23 @@ class HttpJellyfinClient:
     def library_items(
         self, library_id: str, *, kinds: str = "Series,Movie", page_size: int = 500
     ) -> list[LibraryItem]:
-        """Every Series/Movie under one library, with the provider ids it stored.
+        """Every Series/Movie/Season under one library, with what the server stored.
 
         ``item_paths`` deliberately asks for paths only; the poster command needs
-        to know which titles the server failed to resolve, so it pages the same
-        way and parses the richer payload. ``Path`` must be asked for by name: a
-        payload without ``Fields=Path`` carries no path at all, and every item
-        would then look like a virtual one (measured 2026-12-09).
+        to know which titles the server failed to resolve and which tiles have no
+        image at all, so it pages the same way and parses the richer payload. Two
+        fields must be asked for by name: a payload without ``Fields=Path``
+        carries no path at all (every item then looks virtual), and one with
+        ``EnableImages=false`` carries no ``ImageTags`` (every tile then looks
+        blank) - both measured 2026-12-09.
         """
         found: list[LibraryItem] = []
         start = 0
         while True:
             query = (
                 f"?ParentId={library_id}&Recursive=true&IncludeItemTypes={kinds}"
-                f"&Fields=Path,ProviderIds&EnableImages=false&EnableUserData=false"
+                f"&Fields=Path,ProviderIds,ImageTags,SeriesId,IndexNumber"
+                f"&EnableImages=true&EnableUserData=false"
                 f"&Limit={page_size}&StartIndex={start}"
             )
             body = json.loads(self._request(f"/Items{query}") or b"{}")

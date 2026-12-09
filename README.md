@@ -95,7 +95,7 @@ nothing says `unchanged` and touches neither the disk nor the database.
 | `mediaforge status` | state, libraries, last run |
 | `mediaforge verify` | prove the clone tree matches the database |
 | `mediaforge jellyfin-check` | print Jellyfin's library ids, every location of each, and any listed path that no longer resolves |
-| `mediaforge posters` | write `poster.jpg` beside every title Jellyfin could not resolve (`--dry-run`, `--refresh`, `--library`, `--only`) |
+| `mediaforge posters` | write `poster.jpg` beside every title Jellyfin could not resolve, and beside every season tile that has no image (`--dry-run`, `--refresh`, `--library`, `--only`) |
 
 Exit codes: `0` ok, `1` problems (see the reported rows), `2` config, `3`
 Jellyfin unreachable, `4` another instance holds the lock.
@@ -140,6 +140,22 @@ has to cover at least half the query and either half its own name or start with
 those words in order; a folder that already holds a poster is `kept`, and only
 `--refresh` rewrites one. A title TMDB has no art for is reported `no-art` and
 nothing is written.
+
+A season tile is a second target, measured the same day: 18 of the 71 anime
+`Season` items had no image, 0 of the Shows library's 52. Its art must be that
+season's own, so the show is resolved first - the server's stored TMDB id when the
+parent carries one, the query ladder otherwise, restricted to `tv` results so a
+film sharing the folder's name cannot answer - and then one season of it is
+chosen, in an order that refuses to guess: the season TMDB *names* after the
+folder's distinctive words (`Mugen Train Arc` against `Entertainment District
+Arc`, both 2021), else the number the folder claims (`Haikyu!! 4 Part 2` is
+season 4), else the season that began in the folder's year. A show TMDB files as
+a single season has no art for the folder that says 2, and a film has no seasons
+at all: both are `no-art`, never the show's own poster under a season. 9 of those
+18 were filled on 2026-12-09 and the other 9 stay blank for exactly that reason -
+a wrong season's art is worse than a blank tile. Jellyfin reads
+`Season NN/poster.jpg` like any folder image but only on an image refresh or
+scan, which this command does not trigger.
 
 It is deliberately a separate command, not part of `sync`: the pipeline stays
 offline and deterministic, and this is the one path that needs `MF_TMDB_API_KEY`
