@@ -49,6 +49,7 @@ the source in place. **Never call, restore or re-implement that tool.**
 | `mediaforge/daemon.py` | the loop: decides *when*, spawns `mediaforge sync`/`sweep` children |
 | `mediaforge/liveness.py` | prunes entries whose source is gone, on its own clock |
 | `mediaforge/jellyfin_audit.py` | Jellyfin's location list vs the clone root, and paths that no longer resolve |
+| `mediaforge/posters.py` | `posters`: TMDB → `poster.jpg` beside a title Jellyfin could not resolve |
 | `mediaforge/state.py` | SQLite: provenance, NFO hashes, run journal, lock |
 | `mediaforge/naming/seasons.py` | absolute episode numbers → a provider's season layout |
 | `mediaforge/naming/derived.py` | a folder's season/episode numbers from its derived record, never from its name (`docs/derived-layouts.md`) |

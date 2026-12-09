@@ -288,9 +288,26 @@ def write_if_changed(path: Path, data: bytes) -> bool:
     return True
 
 
-def _tmdb_get(api_key: str, path: str, *, language: str, timeout_s: float) -> Any:
-    query = urllib.parse.urlencode({"api_key": api_key, "language": language})
-    request = urllib.request.Request(f"https://api.themoviedb.org/3{path}?{query}")
+def tmdb_get(
+    api_key: str,
+    path: str,
+    *,
+    params: Mapping[str, str] | None = None,
+    language: str = TMDB_LANGUAGE,
+    timeout_s: float = 15.0,
+) -> Any:
+    """One authenticated TMDB read. ``path`` carries no query string of its own.
+
+    ``params`` exists because a caller that built ``/search/multi?query=...``
+    into the path got a second ``?`` glued on, and TMDB then read the whole tail
+    as the value of one parameter - a 401 with a valid key. The key travels in
+    the query string because that is the only credential style this endpoint
+    accepts; it is never logged or stored.
+    """
+    query = {"api_key": api_key, "language": language, **(params or {})}
+    request = urllib.request.Request(
+        f"https://api.themoviedb.org/3{path}?{urllib.parse.urlencode(query)}"
+    )
     request.add_header("Accept", "application/json")
     try:
         with urllib.request.urlopen(request, timeout=timeout_s) as response:
@@ -307,7 +324,7 @@ def fetch_fixture(
     The key travels in the query string because that is the only credential
     style this TMDB endpoint accepts; it is never logged or stored.
     """
-    show = _tmdb_get(api_key, f"/tv/{TMDB_SHOW_ID}", language=language, timeout_s=timeout_s)
+    show = tmdb_get(api_key, f"/tv/{TMDB_SHOW_ID}", language=language, timeout_s=timeout_s)
     tmdb_seasons = [
         {
             "season_number": row["season_number"],
@@ -320,7 +337,7 @@ def fetch_fixture(
     for number in sorted(
         row["season_number"] for row in tmdb_seasons if row["season_number"] >= 1
     ):
-        payload = _tmdb_get(
+        payload = tmdb_get(
             api_key,
             f"/tv/{TMDB_SHOW_ID}/season/{number}",
             language=language,

@@ -37,6 +37,23 @@ class ItemRef:
     path: str
 
 
+@dataclass(frozen=True, slots=True)
+class LibraryItem:
+    """One item that names a path, with the provider ids Jellyfin stored for it.
+
+    An empty ``provider_ids`` is the server saying it could not resolve the
+    title at all - which is what an arc, a part or a film in a tv library looks
+    like to its search - and is therefore the only reliable way to find the
+    tiles that will have no artwork.
+    """
+
+    item_id: str
+    name: str
+    kind: str
+    path: str
+    provider_ids: tuple[str, ...]
+
+
 def normalise_location(path: str) -> str:
     """One spelling per library location: backslashes, no trailing separator.
 
@@ -78,6 +95,31 @@ def parse_virtual_folders(payload: bytes | str) -> list[LibraryRef]:
 def parse_items(payload: bytes | str) -> list[ItemRef]:
     """``/Items`` -> the items that name a path; a virtual item has nothing to check."""
     return _items(json.loads(payload or b"{}"))
+
+
+def parse_library_items(payload: bytes | str) -> list[LibraryItem]:
+    """``/Items`` with ``Fields=ProviderIds`` -> the same items plus their ids."""
+    return _library_items(json.loads(payload or b"{}"))
+
+
+def _library_items(body: dict) -> list[LibraryItem]:
+    found: list[LibraryItem] = []
+    for entry in body.get("Items") or []:
+        path = str(entry.get("Path") or "").strip()
+        if not path:
+            continue
+        found.append(
+            LibraryItem(
+                item_id=str(entry.get("Id") or ""),
+                name=str(entry.get("Name") or ""),
+                kind=str(entry.get("Type") or ""),
+                path=path,
+                provider_ids=tuple(
+                    sorted(str(key) for key in (entry.get("ProviderIds") or {}))
+                ),
+            )
+        )
+    return found
 
 
 def _items(body: dict) -> list[ItemRef]:
@@ -155,6 +197,34 @@ class HttpJellyfinClient:
             )
             body = json.loads(self._request(f"/Items{query}") or b"{}")
             batch = _items(body)
+            if not batch:
+                return found
+            found.extend(batch)
+            start += len(batch)
+            if start >= int(body.get("TotalRecordCount") or 0):
+                return found
+
+    def library_items(
+        self, library_id: str, *, kinds: str = "Series,Movie", page_size: int = 500
+    ) -> list[LibraryItem]:
+        """Every Series/Movie under one library, with the provider ids it stored.
+
+        ``item_paths`` deliberately asks for paths only; the poster command needs
+        to know which titles the server failed to resolve, so it pages the same
+        way and parses the richer payload. ``Path`` must be asked for by name: a
+        payload without ``Fields=Path`` carries no path at all, and every item
+        would then look like a virtual one (measured 2026-12-09).
+        """
+        found: list[LibraryItem] = []
+        start = 0
+        while True:
+            query = (
+                f"?ParentId={library_id}&Recursive=true&IncludeItemTypes={kinds}"
+                f"&Fields=Path,ProviderIds&EnableImages=false&EnableUserData=false"
+                f"&Limit={page_size}&StartIndex={start}"
+            )
+            body = json.loads(self._request(f"/Items{query}") or b"{}")
+            batch = _library_items(body)
             if not batch:
                 return found
             found.extend(batch)

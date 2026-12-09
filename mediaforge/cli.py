@@ -15,12 +15,13 @@ import shutil
 import signal
 import sys
 import threading
+from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import __version__, fsutil
+from . import __version__, anime_map, fsutil, posters
 from .anime_map import FixtureError
 from .config import LIBRARIES, ConfigError, Settings, load_settings, validate
 from .daemon import Daemon, SubprocessRunner
@@ -759,8 +760,6 @@ def _cmd_anime_seasons(args: argparse.Namespace) -> int:
     the network is never touched. ``--refresh`` re-fetches the fixture from
     TMDB first, which is the only path that needs ``MF_TMDB_API_KEY``.
     """
-    from . import anime_map
-
     settings = _load(args)
     repo = settings.repo_root
     fixture_path = (
@@ -838,6 +837,126 @@ def _cmd_anime_seasons(args: argparse.Namespace) -> int:
     }
     _emit(args, payload, lines)
     return EXIT_OK
+
+
+def _cmd_posters(args: argparse.Namespace) -> int:
+    """Write ``poster.jpg`` beside every title Jellyfin could not resolve.
+
+    The target list is the server's own answer - an item whose ``ProviderIds``
+    is empty - so a library where every title resolves is reported and nothing
+    is fetched. TMDB is the only network call; ``--dry-run`` resolves and names
+    the title it would use, and writes nothing. A folder that already holds a
+    poster is ``kept``: only ``--refresh`` rewrites one.
+    """
+    settings = _load(args)
+    if not settings.jellyfin_api_key:
+        print(
+            "MF_JELLYFIN_API_KEY is empty: the unresolved titles are read from Jellyfin",
+            file=sys.stderr,
+        )
+        return EXIT_CONFIG
+    client = HttpJellyfinClient(
+        settings.jellyfin_url, settings.jellyfin_api_key, settings.jellyfin_timeout_s
+    )
+
+    if args.library and args.library not in settings.library_dirs:
+        print(
+            f"unknown library {args.library!r}: want one of {', '.join(LIBRARIES)}",
+            file=sys.stderr,
+        )
+        return EXIT_CONFIG
+    wanted = [args.library] if args.library else list(LIBRARIES)
+
+    targets: list[posters.Target] = []
+    for library in wanted:
+        library_id = settings.jellyfin_lib_ids.get(library, "").strip()
+        if not library_id:
+            print(
+                f"warning: MF_JELLYFIN_LIB_{library.upper()} is empty, skipping {library}",
+                file=sys.stderr,
+            )
+            continue
+        try:
+            items = client.library_items(library_id)
+        except JellyfinError as exc:
+            print(f"cannot read the {library} item list: {exc}", file=sys.stderr)
+            return EXIT_UNREACHABLE
+        targets.extend(posters.targets(library, items, settings.library_path(library)))
+
+    if args.only:
+        needle = str(args.only).casefold()
+        targets = [
+            target
+            for target in targets
+            if needle in target.name.casefold() or needle in target.folder.name.casefold()
+        ]
+
+    if not targets:
+        _emit(
+            args,
+            {"targets": 0, "outcomes": [], "ok": True},
+            ["posters      nothing to do: every item Jellyfin lists has a provider id"],
+        )
+        return EXIT_OK
+
+    api_key = anime_map.tmdb_api_key(settings.repo_root)
+    if not api_key:
+        print(
+            "MF_TMDB_API_KEY is empty: create a TMDB API key "
+            "(https://www.themoviedb.org/settings/api) and put it in .env",
+            file=sys.stderr,
+        )
+        return EXIT_CONFIG
+    if anime_map.is_offline(settings.repo_root):
+        print("MF_OFFLINE is set: refusing to fetch from TMDB", file=sys.stderr)
+        return EXIT_CONFIG
+
+    outcomes = posters.apply(
+        targets,
+        fetch_json=posters.tmdb_client(api_key, settings.jellyfin_timeout_s),
+        fetch_bytes=posters.fetch_image,
+        refresh=args.refresh,
+        dry_run=args.dry_run,
+    )
+    order = (
+        posters.WROTE,
+        posters.WOULD_WRITE,
+        posters.KEPT,
+        posters.NO_MATCH,
+        posters.NO_ART,
+        posters.FAILED,
+    )
+    counts = Counter(outcome.status for outcome in outcomes)
+    summary = "posters      " + ", ".join(
+        f"{counts[status]} {status}" for status in order if counts[status]
+    )
+    if args.dry_run:
+        summary += "  (dry run: nothing written)"
+    lines = [
+        f"poster  {outcome.status:<12} {outcome.target.library}/{outcome.target.folder.name}"
+        f"  {outcome.detail}"
+        for outcome in outcomes
+    ]
+    bad = (posters.NO_MATCH, posters.NO_ART, posters.FAILED)
+    _emit(
+        args,
+        {
+            "targets": len(targets),
+            "outcomes": [
+                {
+                    "library": outcome.target.library,
+                    "name": outcome.target.name,
+                    "folder": str(outcome.target.folder),
+                    "status": outcome.status,
+                    "detail": outcome.detail,
+                }
+                for outcome in outcomes
+            ],
+            "ok": not any(outcome.status in bad for outcome in outcomes),
+        },
+        [*lines, "", summary],
+    )
+    return EXIT_PROBLEMS if any(outcome.status in bad for outcome in outcomes) else EXIT_OK
 
 
 # ── parser ───────────────────────────────────────────────────────────────────
@@ -973,6 +1092,33 @@ def build_parser() -> argparse.ArgumentParser:
     seasons.add_argument("--fixture", default=None, help="fixture path to read/write")
     seasons.add_argument("--map", default=None, help="map path to write")
     seasons.set_defaults(func=_cmd_anime_seasons)
+
+    posters_cmd = sub.add_parser(
+        "posters",
+        help="write poster.jpg beside every title Jellyfin could not resolve",
+    )
+    common(posters_cmd, sources=False)
+    posters_cmd.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="resolve and name the title it would use, write nothing",
+    )
+    posters_cmd.add_argument(
+        "--refresh", action="store_true", help="rewrite a poster that is already there"
+    )
+    posters_cmd.add_argument(
+        "--library",
+        default=None,
+        metavar="NAME",
+        help="only one library (default: every one with an id)",
+    )
+    posters_cmd.add_argument(
+        "--only",
+        default=None,
+        metavar="TITLE",
+        help="only titles whose name or folder contains this text",
+    )
+    posters_cmd.set_defaults(func=_cmd_posters)
 
     return parser
 

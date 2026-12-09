@@ -95,6 +95,7 @@ nothing says `unchanged` and touches neither the disk nor the database.
 | `mediaforge status` | state, libraries, last run |
 | `mediaforge verify` | prove the clone tree matches the database |
 | `mediaforge jellyfin-check` | print Jellyfin's library ids, every location of each, and any listed path that no longer resolves |
+| `mediaforge posters` | write `poster.jpg` beside every title Jellyfin could not resolve (`--dry-run`, `--refresh`, `--library`, `--only`) |
 
 Exit codes: `0` ok, `1` problems (see the reported rows), `2` config, `3`
 Jellyfin unreachable, `4` another instance holds the lock.
@@ -117,6 +118,38 @@ carries no missing flag. `--no-ghosts` skips that walk, `--limit` caps the rows
 printed; the list is an observation and does not change the exit code, so
 skipping it can never turn a failing check into a passing one. Both passes are
 report-only: they never delete anything and never ask Jellyfin to scan or refresh.
+
+### What `posters` writes
+
+Jellyfin searches TMDB with the folder's own name, so a folder that is an arc, a
+part or a film in a tv library - `Attack on Titan - The Final Season`,
+`Haikyu!! 4 Part 2`, `Jujutsu Kaisen 3 - The Culling Game Part 1` - matches no
+series, stores no provider id, and has nothing to fetch an image from: the tile
+is blank. Measured 2026-12-09 on this host: 15 of the 42 anime series carry an
+empty `ProviderIds` for exactly that reason, and every one of them had a
+`poster.jpg` beside it that a human had put there (2026-12-08 22:56), which is
+why the library looked healthy and why a rebuild would have blanked them again.
+
+`posters` makes that reproducible. The target set is the server's answer, never a
+guess from a name: an item whose `ProviderIds` is empty. For each one it walks a
+query ladder - the full folder name, each shorter ` - ` prefix, then those with a
+trailing number or `arc`/`part`/`movie`/`final`/`series`/`season` dropped - and
+scores every TMDB result on its own title fields, so `Haikyu!! 4 Part 2` lands on
+the series and `Haikyu!! Movie - The Dumpster Battle` lands on the film. A result
+has to cover at least half the query and either half its own name or start with
+those words in order; a folder that already holds a poster is `kept`, and only
+`--refresh` rewrites one. A title TMDB has no art for is reported `no-art` and
+nothing is written.
+
+It is deliberately a separate command, not part of `sync`: the pipeline stays
+offline and deterministic, and this is the one path that needs `MF_TMDB_API_KEY`
+besides `anime-seasons --refresh`. Nothing is ever written outside the clone
+library - a title folder that is itself a link to another volume is refused, so
+the physical tree stays as the downloader wrote it. The download asks
+`image.tmdb.org` for `image/jpeg` on purpose: the same URL answers WebP when the
+request advertises it (measured 2026-12-09: 240123 bytes JPEG against 179368
+bytes RIFF), and a WebP payload under a `.jpg` name is not something to hand to
+Jellyfin, so a non-JPEG answer is refused rather than saved.
 
 ## Configuration
 
