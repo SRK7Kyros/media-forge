@@ -46,7 +46,7 @@ the source in place. **Never call, restore or re-implement that tool.**
 | `mediaforge/reconciler.py` | executes `Op`s; journaled, row-before-syscall |
 | `mediaforge/events.py` | OS events as *hints* (watchdog); a share root is polled instead |
 | `mediaforge/watcher.py` | the arm/settle/min-gap gate: an event or a signature arms a root |
-| `mediaforge/daemon.py` | the loop: decides *when*, spawns `mediaforge sync`/`sweep` children |
+| `mediaforge/daemon.py` | the loop: decides *when*, spawns `mediaforge sync`/`sweep` children; owns the per-state-dir process mutex and stops when its supervisor pid is gone |
 | `mediaforge/liveness.py` | prunes entries whose source is gone, on its own clock |
 | `mediaforge/jellyfin_audit.py` | Jellyfin's location list vs the clone root, and paths that no longer resolve |
 | `mediaforge/posters.py` | `posters`: the art Jellyfin reads from the clone (title, season and episode files), from a metadata mirror first and TMDB only for what the mirror lacks |
@@ -58,7 +58,9 @@ the source in place. **Never call, restore or re-implement that tool.**
 | `plugins/anime_derived.json` | derived layouts, **generated** by `anime-layout`, one entry per source folder |
 | `plugins/anime_specials.json` | measured TheTVDB episode ids for the specials a layout appends |
 | `plugins/anime_refusals.json` | the reviewed refusals `--check` accepts, with their reasons |
-| `service/*.ps1` | boot persistence via Task Scheduler |
+| `service/Install-MediaForgeTask.ps1` | registers the task (boot + logon + 1-min net, hidden launcher, `IgnoreNew`) |
+| `service/launch-daemon-hidden.vbs` | the task's action: starts the supervisor with `SW_HIDE` |
+| `service/Start-MediaForge.ps1` | the supervisor: one mutex, one python child, restart forever, `logs\supervisor.log` |
 
 ## Conventions
 
@@ -134,15 +136,31 @@ the source in place. **Never call, restore or re-implement that tool.**
   The old `animeunity` root at `D:\Shows` was removed on
   2026-11-28; the `animeunity` plugin stays for a tree of that shape. Clone root:
   `D:\Media\Jellyfin`.
-- State/logs: `C:\ProgramData\media-forge`. Scheduled task name: `MediaForge`
-  (runs as **the user**, S4U, at startup + every 5 min). `.venv` carries the one
-  runtime dependency, `watchdog>=4`; the daemon spawns its children with
-  `sys.executable`, so the launcher's `.venv\Scripts\python.exe` is the interpreter
-  that matters.
+- State/logs: state `C:\ProgramData\media-forge`, **logs `D:\Code\media-forge\logs`**
+  (`mediaforge.log` = the daemon and every child's report, `supervisor.log` = up /
+  exited / restarting; gitignored, never inside the clone). Scheduled task `MediaForge`
+  runs as **the user** at startup, at logon and on a 1-minute repetition, elevated,
+  `IgnoreNew`, `Hidden`, no execution limit; its action is
+  `wscript.exe service\launch-daemon-hidden.vbs`, which starts
+  `service\Start-MediaForge.ps1` hidden at create time. That supervisor holds
+  `Global\MediaForgeSupervisor-<hash>` and restarts `mediaforge daemon` forever (60 s
+  on exit 4, 30→300 s backoff on a short-lived child); `daemon` holds its own
+  `Global\MediaForgeDaemon-<sha1(state_dir)>` mutex and exits 4 when taken. The
+  supervisor exports `MF_SUPERVISOR_PID` and the daemon exits within 5 s of it
+  disappearing - an orphan would hold the state mutex and every restart would answer
+  exit 4. Measured 2026-12-10: kill the supervisor → back in 43 s via the 1-minute
+  net (`RestartOnFailure` alone did **not** bring it back); kill the daemon → back in
+  30 s; a hand-started second daemon exits 4 in 0 s. **S4U, not Password**: Task
+  Scheduler cannot copy a stored credential, so `LogonType Password` needs
+  `Install-MediaForgeTask.ps1 -AccountPassword <windows password>` (or
+  `OC_ACCOUNT_PASSWORD`); without one the script registers S4U and says so. `.venv`
+  carries the one runtime dependency, `watchdog>=4`; the daemon spawns its children
+  with `sys.executable`, so the launcher's `.venv\Scripts\python.exe` is the
+  interpreter that matters.
 - Running `sync` (or `sweep`) while another writer runs returns exit code 4 — that is
-  the lock, not a bug. `daemon` is the designed exception: it holds no lock, spawns
-  writers as children, and treats a child's 4 as "someone else is writing" and
-  retries after its backoff.
+  the lock, not a bug. `daemon` is the designed exception: it takes no *state* lock,
+  spawns writers as children, and treats a child's 4 as "someone else is writing" and
+  retries after its backoff. (Its own mutex is a process guard, not a database lock.)
 - **The fold is applied** (2026-12-09): 38 entries in 9 tiles, one tile per show, and
   every duplicate part tile is gone — the parked plan in
   `docs/anime-fold-2026-12-08.md` (seven shows, 426 links re-pointed, 12 tiles and

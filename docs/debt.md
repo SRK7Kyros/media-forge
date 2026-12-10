@@ -87,3 +87,23 @@ rescan its 102 episodes held **102 `Type=0` and zero `Type=1`** while 60 had an 
 and after it 102 of each - the rows moved with the pass, not with the segments. Use it to
 ask "was this item ever analysed for this kind", never "did the last pass succeed" -
 `AnalyzedItems 426/426` was read that way once and was wrong (2026-12-09).
+
+**N3 - episode thumbnails exist only in the clone; their one source is expiring.**
+`MF_ART_MIRROR` points at Jellyfin's `metadata/library` inside two volume shadow
+copies, which expire. `posters._episode` never asks TMDb - an episode thumb is
+mirror-only - so an episode whose `*-thumb.jpg` is missing can only be restored from
+a snapshot that still holds it. Measured 2026-12-10: the clone holds **4,663**
+episode thumbs and **463** anime episodes have none (`posters --library anime
+--dry-run` -> `4760 kept, 463 no-art`, exit 1, and every one of the 463 is an
+episode: *the image mirror holds no thumbnail for this episode*). The server's live
+`metadata/library` holds **0** `*-thumb.jpg` (it stores every item's image as
+`poster.jpg`), so it cannot cover them. Shadow copy **2 is already gone**; copy
+**5** (10/12/2026 01:52, 5,606 image files) is alive now and rotates out with the
+next snapshot, leaving copy 3 (5203 images) and then nothing. A missing mirror root
+is not a failure - a run with every root pointing at a nonexistent path completes,
+keeps all 4,760 items that already hold art, and classifies the 463 exactly as
+before; title and season art still falls back to TMDb. **Closed by** fetching
+episode stills from a provider that has them (TMDb's `/tv/.../season/.../episode...
+/still_path`, or a local frame grab) or by pinning a snapshot; until then, a deleted
+or relinked episode thumb is unrecoverable and a *new* episode arrives with none.
+Artifacts: `C:\ProgramData\media-forge\proof\2026-12-10-service\`.

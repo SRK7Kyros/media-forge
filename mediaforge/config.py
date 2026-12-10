@@ -58,6 +58,7 @@ class Settings:
     min_gap_s: float
     full_scan_interval_s: float
     startup_grace_s: float
+    supervisor_pid: int
     dry_run: bool
     prune_enabled: bool
     prune_require_known_inode: bool
@@ -280,6 +281,7 @@ def load_settings(repo: Path | None = None, environ: Mapping[str, str] | None = 
         min_gap_s=_float(env, "MF_MIN_GAP_SECONDS", 30.0),
         full_scan_interval_s=_float(env, "MF_SCAN_FULL_INTERVAL_SECONDS", 21600.0),
         startup_grace_s=_float(env, "MF_STARTUP_GRACE_SECONDS", 60.0),
+        supervisor_pid=int(_float(env, "MF_SUPERVISOR_PID", 0.0)),
         dry_run=_bool(env, "MF_DRY_RUN", False),
         prune_enabled=_bool(env, "MF_PRUNE_ENABLED", True),
         prune_require_known_inode=_bool(env, "MF_PRUNE_REQUIRE_KNOWN_INODE", True),
@@ -296,8 +298,7 @@ def load_settings(repo: Path | None = None, environ: Mapping[str, str] | None = 
         jellyfin_debounce_s=_float(env, "MF_JELLYFIN_REFRESH_DEBOUNCE_SECONDS", 60.0),
         jellyfin_timeout_s=_float(env, "MF_JELLYFIN_REFRESH_TIMEOUT_SECONDS", 120.0),
         jellyfin_lib_ids={
-            lib: _get(env, f"MF_JELLYFIN_LIB_{lib.upper()}", "").strip()
-            for lib in LIBRARIES
+            lib: _get(env, f"MF_JELLYFIN_LIB_{lib.upper()}", "").strip() for lib in LIBRARIES
         },
         art_enabled=_bool(env, "MF_ART_ENABLED", True),
         art_mirrors=tuple(

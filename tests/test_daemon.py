@@ -13,6 +13,8 @@ about argv and exit codes, which is exactly the contract between the two halves.
 from __future__ import annotations
 
 import logging
+import os
+import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -375,10 +377,11 @@ def test_the_child_runs_the_same_checkout(tmp_path: Path, monkeypatch) -> None:
     library = build_library(tmp_path)
     seen: dict[str, object] = {}
 
-    def fake_run(cmd, cwd=None, check=False):  # noqa: ANN001 - subprocess.run's shape
+    def fake_run(cmd, cwd=None, check=False, **kwargs):  # noqa: ANN001 - subprocess.run's shape
         seen["cmd"] = cmd
         seen["cwd"] = cwd
-        return SimpleNamespace(returncode=0)
+        seen["kwargs"] = kwargs
+        return SimpleNamespace(returncode=0, stdout="shows  123 files  unchanged\n")
 
     monkeypatch.setattr(daemon_module.subprocess, "run", fake_run)
     runner = SubprocessRunner(library.settings, extra_args=("--apply",))
@@ -396,8 +399,189 @@ def test_the_supervisor_holds_no_state_and_takes_no_lock() -> None:
 
     A second writer in the supervisor would race the children for the lock and
     for the journal, and every log line would stop naming a command you can run.
+    The ``InstanceGuard`` below is the one exception, and it is not a state lock:
+    it is a process mutex over the *state directory*, so a second daemon exits
+    instead of spawning a second set of children over the same journal.
     """
     source = Path(daemon_module.__file__).read_text(encoding="utf-8")
     body = source.split('"""', 2)[2]  # ignore the module docstring
     for forbidden in ("SqliteStateStore", "SingleInstanceLock", "Reconciler", "Pipeline"):
         assert forbidden not in body
+
+
+# ── one instance, and what a run is for ─────────────────────────────────────
+
+
+class Collector(logging.Handler):
+    """Every line the daemon logs, with its level, for the assertions below."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.lines: list[tuple[int, str]] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append((record.levelno, record.getMessage()))
+
+    def at(self, level: int) -> list[str]:
+        return [text for seen, text in self.lines if seen == level]
+
+
+def _observed(
+    tmp_path: Path, clock: Clock, **overrides: object
+) -> tuple[Daemon, Runner, Collector, Fixture]:
+    library = build_library(tmp_path)
+    daemon, runner, _signatures = _daemon(tmp_path, clock, library=library, **overrides)
+    collector = Collector()
+    logger = logging.getLogger(f"mediaforge.test.{id(collector)}")
+    logger.setLevel(logging.DEBUG)
+    logger.propagate = False
+    logger.handlers = [collector]
+    daemon.logger = logger
+    return daemon, runner, collector, library
+
+
+def test_one_guard_holds_a_state_directory_and_the_second_is_refused(tmp_path: Path) -> None:
+    """Two daemons over one state dir each spawn children and fight for the lock."""
+    guard = daemon_module.InstanceGuard.for_state_dir(tmp_path / "state")
+    second = daemon_module.InstanceGuard.for_state_dir(tmp_path / "state")
+    other = daemon_module.InstanceGuard.for_state_dir(tmp_path / "elsewhere")
+    try:
+        assert guard.acquire() is True
+        assert second.acquire() is False
+        assert other.acquire() is True
+    finally:
+        second.release()
+        other.release()
+        guard.release()
+    # Released, so the name is free again - a crashed run must not wedge it.
+    assert daemon_module.InstanceGuard.for_state_dir(tmp_path / "state").acquire() is True
+
+
+def test_a_second_daemon_over_a_running_one_exits_locked(tmp_path: Path) -> None:
+    daemon, runner, collector, library = _observed(tmp_path, Clock())
+    held = daemon_module.InstanceGuard.for_state_dir(library.settings.state_dir)
+    assert held.acquire()
+    try:
+        assert daemon.run() == EXIT_LOCKED
+    finally:
+        held.release()
+    assert runner.calls == []
+    assert any("another daemon already holds" in line for line in collector.at(logging.ERROR))
+
+
+def test_a_batch_of_events_is_one_run_that_names_its_titles(tmp_path: Path) -> None:
+    """Several files of one arrival must not become several runs - or several pages."""
+    clock = Clock()
+    daemon, runner, collector, library = _observed(tmp_path, clock, liveness_interval_s=0)
+    daemon.tick()  # the startup full pass
+    runner.calls.clear()
+    collector.lines.clear()
+    shows = library.source("shows")
+
+    daemon.absorb(
+        (
+            Event(
+                EventKind.CREATED,
+                "shows",
+                str(shows / "New Show (2024)" / "New Show (2024) - E01 1080p.mkv"),
+            ),
+            Event(
+                EventKind.CREATED,
+                "shows",
+                str(shows / "New Show (2024)" / "New Show (2024) - E02 1080p.mkv"),
+            ),
+            Event(
+                EventKind.CREATED,
+                "shows",
+                str(shows / "New Show (2024)" / "New Show (2024) - E03 1080p.mkv"),
+            ),
+            Event(EventKind.MODIFIED, "shows", str(shows / "Other Show (2020)" / "a.mkv")),
+        )
+    )
+    clock.advance(11)
+    daemon.tick()
+
+    assert runner.calls == [("sync", "--source", "shows")]
+    told = next(line for line in collector.at(logging.INFO) if "event(s) under" in line)
+    assert told.startswith("shows: 4 event(s) under 2 title(s)")
+    assert "'New Show (2024)'" in told and "'Other Show (2020)'" in told
+
+    clock.advance(11)
+    daemon.tick()
+    assert runner.calls == [("sync", "--source", "shows")]  # and quiet again
+
+
+def test_a_hint_outside_its_root_is_not_named(tmp_path: Path) -> None:
+    """A path that the root does not contain names no title; the root still arms."""
+    clock = Clock()
+    daemon, runner, collector, _library = _observed(tmp_path, clock, liveness_interval_s=0)
+    daemon.tick()
+    runner.calls.clear()
+
+    daemon.absorb((Event(EventKind.CREATED, "shows", r"C:\somewhere\else\a.mkv"),))
+    clock.advance(11)
+    daemon.tick()
+
+    assert runner.calls == [("sync", "--source", "shows")]
+    assert any("no title hint" in line for line in collector.at(logging.INFO))
+
+
+def test_the_child_report_reaches_the_daemon_log(tmp_path: Path, monkeypatch) -> None:
+    """The run's own words are the answer to "what did it touch"."""
+    library = build_library(tmp_path)
+    collector = Collector()
+    logger = logging.getLogger(f"mediaforge.test.runner.{id(collector)}")
+    logger.setLevel(logging.DEBUG)
+    logger.propagate = False
+    logger.handlers = [collector]
+    output = (
+        "shows      streaming_community   0.92  123 files   2 ops  applied (created 2)\n"
+        "  created Jellyfin/Shows/New Show (2024)/New Show (2024) - E01 1080p.mkv\n"
+        "\n"
+        "art: 9 item(s) hold their covers in the clone, 9 written this run\n"
+    )
+
+    def fake_run(*args, **kwargs):  # noqa: ANN002, ANN003 - subprocess.run's shape
+        assert kwargs["stdout"] is daemon_module.subprocess.PIPE
+        return SimpleNamespace(returncode=0, stdout=output)
+
+    monkeypatch.setattr(daemon_module.subprocess, "run", fake_run)
+    assert SubprocessRunner(library.settings, logger=logger)(("sync", "--source", "shows")) == 0
+
+    summary = collector.at(logging.INFO)
+    assert any(line.startswith("sync | shows      streaming_community") for line in summary)
+    assert any(line.startswith("sync | art: 9 item(s)") for line in summary)
+    detail = collector.at(logging.DEBUG)
+    assert any("created Jellyfin/Shows/New Show (2024)" in line for line in detail)
+
+
+# ── an orphan is not a daemon ────────────────────────────────────────────────
+
+
+def test_the_pid_check_answers_about_a_live_and_a_finished_process() -> None:
+    assert daemon_module.pid_alive(os.getpid()) is True
+    finished = subprocess.Popen([sys.executable, "-c", "pass"])  # noqa: S603 - argv
+    finished.wait(timeout=30)
+    assert daemon_module.pid_alive(finished.pid) is False
+    assert daemon_module.pid_alive(0) is False
+
+
+def test_an_unsupervised_daemon_watches_nothing(tmp_path: Path) -> None:
+    settings = build_library(tmp_path).settings
+    assert daemon_module.SupervisorWatch.from_settings(settings, on_gone=lambda: None) is None
+
+
+def test_a_daemon_exits_when_the_supervisor_that_started_it_is_gone(tmp_path: Path) -> None:
+    """An orphan holds the state directory, so the next supervisor could never start.
+
+    Measured 2026-12-10: killing the supervisor's pwsh left the daemon alive and
+    every restart of the task answered "another daemon already holds" until the
+    orphan itself was killed by hand.
+    """
+    gone = 999_999  # an id Windows never hands out, so the answer cannot change
+    daemon, _runner, _ = _daemon(
+        tmp_path, Clock(), supervisor_pid=gone, liveness_interval_s=0.0
+    )
+    assert daemon.run() == EXIT_OK
+    assert daemon.stop.is_set()
+    assert daemon.stats.failures == 0

@@ -342,6 +342,50 @@ can run by hand.
 Startup is a full pass by design: a restart must reconcile whatever changed while
 the daemon was down, without waiting for an event that will never arrive.
 
+**One arrival, one regeneration.** A settled root is one `sync --source` run, so a
+title that drops three episodes at once is planned, linked, given its art and
+refreshed once - measured in a scratch clone on 2026-12-10: three episodes of one
+new title in one directory = 1 sync run, then silence; a new title plus a new
+episode of an existing one in the same window = 1 run naming both titles. The run
+is `--source`, not `--only`: a scoped `--only` still walks the whole root and skips
+the library refresh, so it is not the daemon's primitive. Art and the Jellyfin
+refresh follow only the libraries the run touched, and the refresh is debounced
+(`MF_JELLYFIN_DEBOUNCE_SECONDS`), so a burst of events does not become a burst of
+library scans.
+
+## The service
+
+The task is a launcher and the launcher is hidden:
+
+```
+MediaForge (Task Scheduler, as DESKTOP-1EHVJ82\Giulio, Highest, Hidden)
+  wscript.exe service\launch-daemon-hidden.vbs      <- SW_HIDE at create time
+    pwsh -File service\Start-MediaForge.ps1         <- supervisor, holds a mutex
+      python -m mediaforge daemon                   <- the loop, owns no state
+        python -m mediaforge sync|sweep             <- children, one per run
+```
+
+- **Triggers**: at startup, at logon, and a 1-minute repetition. The repetition is
+  the only timer in the design and does no work of its own: while the supervisor is
+  alive the task is `Running`, and `IgnoreNew` makes the trigger a no-op; when it is
+  not, this relaunches the hidden wrapper. `RestartOnFailure` did **not** bring a
+  killed supervisor back on this host (measured 2026-12-10), which is why the net is
+  a trigger.
+- **Two layers of one-instance**: the supervisor holds
+  `Global\MediaForgeSupervisor-<hash of the checkout>`, and the daemon holds
+  `Global\MediaForgeDaemon-<sha1(state dir)[:16]>`. A daemon started by hand exits
+  **4** with "another daemon already holds ...". The daemon-name is keyed on the
+  state directory on purpose: a scratch clone with its own state dir is allowed to
+  run beside the real one.
+- **The supervisor exports `MF_SUPERVISOR_PID`.** A daemon it started exits within
+  5 s of that pid disappearing. Without it an orphan keeps the state mutex and every
+  later restart answers exit 4 - measured: killing the supervisor's pwsh left a
+  daemon that blocked the task until it was killed by hand.
+- **Restart policies**: exit 4 waits 60 s (someone else is writing); a child that
+  lived under a minute backs off 30/60/120/240/300 s; a run that lasted a minute
+  restarts on the short clock. The loop never exits, so "it died" can never become
+  "it stays dead".
+
 ## Anime season layout
 
 Absolute-numbered anime (`One Piece … - 700.mp4`) lands in one flat
@@ -490,24 +534,34 @@ uv pip install --python .venv\Scripts\python.exe -e .[dev]
 .venv\Scripts\python.exe -m mediaforge verify
 ```
 
-Boot persistence (runs as the interactive user via S4U — no password stored, no
-window, starts at boot):
+Boot persistence (runs as the interactive user, elevated, hidden, starts at boot):
 
 ```powershell
 # elevated, once
-.\service\Install-MediaForgeTask.ps1 -RunAsUser
+.\service\Install-MediaForgeTask.ps1
 Start-ScheduledTask -TaskName MediaForge
 ```
 
-The task registers two triggers (at startup, and every 5 min as a safety net) and
-runs `service\Start-MediaForge.ps1`, which supervises `mediaforge daemon` and
-appends every exit to `logs\supervisor.log`. Exit code 4 (lock held by a manual
-command) sleeps 60 s and retries instead of fighting for the lock.
+The script registers `MediaForge` as S4U by default. For `LogonType Password`, pass
+the Windows password - Task Scheduler cannot copy a credential from an older task,
+so it has to be supplied:
+
+```powershell
+$env:OC_ACCOUNT_PASSWORD = '<windows password>'; .\service\Install-MediaForgeTask.ps1
+```
+
+`service\launch-daemon-hidden.vbs` is the task's action: `shell.Run(..., 0, ...)` is
+the only way to hide the window at create time on this host, because Windows
+Terminal is the default terminal and adopts any console created visible.
+`service\Start-MediaForge.ps1` supervises `mediaforge daemon` and appends every
+start and exit to `logs\supervisor.log`.
 
 **The supervisor holds the old code.** It starts one python child and that child
-keeps the modules it imported, so a code change reaches the tree only when the
-task is restarted: `Stop-ScheduledTask MediaForge`, kill any leftover
-`python -m mediaforge` process, `Start-ScheduledTask MediaForge`.
+keeps the modules it imported, so a code change reaches the tree only when the task
+is restarted: `Stop-ScheduledTask MediaForge`, then `Start-ScheduledTask MediaForge`.
+The orphaned daemon now stops itself within 5 s of the supervisor going away, so the
+old "kill any leftover `python -m mediaforge`" step is a check, not a chore:
+`mediaforge status` / `Get-CimInstance Win32_Process` should show none.
 
 **Do not pipe the child's stderr into a PowerShell pipeline while
 `$ErrorActionPreference = 'Stop'`**: with `2>&1` each stderr line becomes an
@@ -520,7 +574,8 @@ Registered as the user rather than SYSTEM on purpose: the state database lives i
 writes first. A SYSTEM-owned sidecar without the user's ACE makes every later
 `mediaforge sync` fail with `attempt to write a readonly database` (`SQLITE_READONLY`).
 
-Logs: `C:\ProgramData\media-forge\logs\mediaforge.log` (rotated daily, 14 kept).
+Logs: `logs\mediaforge.log` (the daemon, with every child's own report; rotated
+daily, 14 kept) and `logs\supervisor.log` (up, exited with its code, restarting).
 State: `C:\ProgramData\media-forge\mediaforge.db`.
 
 ## Jellyfin as a Windows service

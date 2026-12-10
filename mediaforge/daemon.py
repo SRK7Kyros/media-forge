@@ -27,13 +27,17 @@ mirror - the decision the old one-second liveness loop made ten times a minute.
 
 from __future__ import annotations
 
+import ctypes
+import hashlib
 import logging
+import os
 import subprocess
 import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import Protocol
+from pathlib import Path
+from typing import Any, Protocol
 
 from .config import Settings
 from .events import Event, EventKind, EventSource, make_event_source
@@ -51,6 +55,222 @@ RETRY_MIN_S = 30.0
 RETRY_MAX_S = 600.0
 
 FOREVER = float("inf")
+
+#: How many distinct title folders one root's hint list keeps before it stops
+#: naming them. A burst deep enough to overflow the event queue is answered by a
+#: full pass anyway, so the cap only stops a pathological root from growing the
+#: daemon's memory one title at a time.
+MAX_HINT_TITLES = 64
+
+#: How many of them the log line names before it says how many more there were.
+HINT_NAMES_IN_LOG = 6
+
+#: How often a supervised daemon asks whether its supervisor still exists.
+SUPERVISOR_CHECK_S = 5.0
+
+SYNCHRONIZE = 0x00100000
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+WAIT_TIMEOUT = 0x102
+
+
+def pid_alive(pid: int) -> bool:
+    """True when ``pid`` names a process that has not exited.
+
+    ``os.kill(pid, 0)`` is the POSIX way to ask, and on Windows it is not: there
+    the signal argument becomes ``TerminateProcess``'s exit code, so asking would
+    kill the process it asked about. Windows answers through a waitable handle.
+    """
+    if pid <= 0:
+        return False
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        return True
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    kernel32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    kernel32.WaitForSingleObject.restype = ctypes.c_ulong
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    for access in (SYNCHRONIZE, PROCESS_QUERY_LIMITED_INFORMATION):
+        handle = kernel32.OpenProcess(access, False, pid)
+        if not handle:
+            continue
+        try:
+            if access == SYNCHRONIZE:
+                return kernel32.WaitForSingleObject(handle, 0) == WAIT_TIMEOUT
+            return True
+        finally:
+            kernel32.CloseHandle(handle)
+    return False
+
+
+class SupervisorWatch:
+    """Stops the daemon when the process that supervises it has gone.
+
+    A daemon outlives its supervisor: it is a child of it, but Windows does not
+    take a child down with its parent. That orphan keeps holding the state
+    directory's :class:`InstanceGuard`, so the next supervisor can never start a
+    daemon of its own - measured 2026-12-10: killing the supervisor's pwsh left
+    the daemon running and every restart attempt answered exit 4 for as long as
+    the orphan lived, which is a mirror nobody would restart if *it* died.
+
+    So a daemon that was started by the supervisor (``MF_SUPERVISOR_PID``, which
+    only the supervisor exports) exits when that pid is gone. A daemon started by
+    hand has no such pid and is left alone.
+    """
+
+    def __init__(
+        self,
+        pid: int,
+        *,
+        on_gone,
+        period: float = SUPERVISOR_CHECK_S,
+        logger: logging.Logger | None = None,
+    ) -> None:
+        self.pid = pid
+        self.on_gone = on_gone
+        self.period = period
+        self.logger = logger
+        self._halt = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    @classmethod
+    def from_settings(
+        cls, settings: Settings, *, on_gone, logger: logging.Logger | None = None
+    ) -> SupervisorWatch | None:
+        if settings.supervisor_pid <= 0:
+            return None
+        return cls(settings.supervisor_pid, on_gone=on_gone, logger=logger)
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._loop, name="mf-supervisor-watch", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._halt.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+
+    def _loop(self) -> None:
+        while True:
+            if not pid_alive(self.pid):
+                if self.logger is not None:
+                    self.logger.warning(
+                        "supervisor PID %d is gone; stopping so the next supervisor can take over",
+                        self.pid,
+                    )
+                self.on_gone()
+                return
+            if self._halt.wait(self.period):
+                return
+
+
+class InstanceGuard:
+    """One daemon per state directory, enforced by the OS.
+
+    The daemon deliberately holds no *database* lock: that belongs to the writers
+    and is what makes ``sync`` refuse a second writer with exit code 4. Nothing in
+    that lock, however, stops two *daemons* from running over the same state
+    directory - and two daemons are not redundancy: each would spawn its own
+    sync/sweep children, each child would find the other's lock, and the mirror
+    would alternate between "ran" and "somebody else is writing" forever.
+
+    So the daemon takes a mutex named after the state directory it would write
+    journals into. ``Global\\`` on purpose: a daemon started by the service (in a
+    task session) and one started by hand (an interactive session) must exclude
+    each other, and a Local-namespace mutex is per-session. Measured on this host
+    2026-12-10: an unelevated process can create and acquire a Global one, the
+    same way ``supervisor.ps1`` in the opencode-remote config directory does.
+
+    A state directory of its own (a scratch run, a test) gets a name of its own,
+    which is the point: two checkouts are two worlds, one state directory is one.
+    """
+
+    def __init__(self, name: str, *, logger: logging.Logger | None = None) -> None:
+        self.name = name
+        self.logger = logger
+        self._handle: Any = None
+        self._kernel32: Any = None
+        self._fd: int | None = None
+
+    @classmethod
+    def for_state_dir(
+        cls, state_dir: Path, *, logger: logging.Logger | None = None
+    ) -> InstanceGuard:
+        digest = hashlib.sha1(  # noqa: S324 - a name, not a signature
+            str(state_dir).casefold().encode("utf-8")
+        ).hexdigest()[:16]
+        return cls(f"Global\\MediaForgeDaemon-{digest}", logger=logger)
+
+    def acquire(self) -> bool:
+        """Take the guard. False means a daemon already holds it."""
+        if os.name == "nt":
+            return self._acquire_windows()
+        return self._acquire_posix()
+
+    def _kernel(self):
+        """kernel32 with the two prototypes spelled out.
+
+        Without ``argtypes`` ctypes truncates a 64-bit HANDLE to ``int`` on the way
+        into ``CloseHandle``, which silently leaks the mutex instead of releasing
+        it - and a leaked mutex makes every later daemon exit as a duplicate.
+        """
+        library = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        library.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+        library.CreateMutexW.restype = ctypes.c_void_p
+        library.CloseHandle.argtypes = [ctypes.c_void_p]
+        library.CloseHandle.restype = ctypes.c_int
+        return library
+
+    def _acquire_windows(self) -> bool:
+        kernel32 = self._kernel()
+        handle = kernel32.CreateMutexW(None, False, self.name)
+        if not handle:
+            # A permission problem must not stop the daemon from running: the
+            # guard is a safety net, and a daemon that refuses to start because
+            # it cannot create a name is worse than a duplicate one.
+            if self.logger is not None:
+                self.logger.warning(
+                    "cannot create the single-instance mutex %s (error %d); running without it",
+                    self.name,
+                    ctypes.get_last_error(),
+                )
+            return True
+        if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+            kernel32.CloseHandle(handle)
+            return False
+        self._handle = handle
+        self._kernel32 = kernel32
+        return True
+
+    def _acquire_posix(self) -> bool:
+        import fcntl
+
+        path = Path(self.name.removeprefix("Global\\").replace("\\", "-"))
+        fd = os.open(  # noqa: PTH123 - an exclusive lock needs a raw descriptor
+            str(Path(os.environ.get("TMPDIR", "/tmp")) / path), os.O_CREAT | os.O_RDWR, 0o600
+        )
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            return False
+        self._fd = fd
+        return True
+
+    def release(self) -> None:
+        if self._handle is not None:
+            self._kernel32.CloseHandle(self._handle)
+            self._handle = None
+        if self._fd is not None:
+            import fcntl
+
+            fcntl.flock(self._fd, fcntl.LOCK_UN)
+            os.close(self._fd)
+            self._fd = None
 
 
 class Runner(Protocol):
@@ -91,11 +311,41 @@ class SubprocessRunner:
         if self.logger is not None:
             self.logger.info("$ %s", " ".join(cmd[1:]))
         try:
-            return subprocess.run(cmd, cwd=str(self.settings.repo_root), check=False).returncode
+            done = subprocess.run(  # noqa: S603 - argv, never a shell
+                cmd,
+                cwd=str(self.settings.repo_root),
+                check=False,
+                stdout=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
         except OSError as exc:
             if self.logger is not None:
                 self.logger.error("could not start %s: %s", argv[0], exc)
             return 1
+        self._report(argv[0], done.stdout)
+        return done.returncode
+
+    def _report(self, verb: str, output: str | None) -> None:
+        """Put the child's own report in the daemon's log.
+
+        The child's summary lines are the ones a human wants - ``shows ... 12 ops
+        applied``, ``art: 4856 item(s)`` - and it prints them unindented; the
+        per-operation detail is indented, so it stays at DEBUG where a long pass
+        cannot bury the day. The child's stderr is deliberately left alone: it is
+        its logging handler writing the same lines the file already holds.
+        """
+        if self.logger is None or not output:
+            return
+        for line in output.splitlines():
+            text = line.rstrip()
+            if not text:
+                continue
+            if text[:1].isspace():
+                self.logger.debug("%s | %s", verb, text.strip())
+            else:
+                self.logger.info("%s | %s", verb, text)
 
 
 @dataclass(slots=True)
@@ -155,6 +405,11 @@ class Daemon:
         #: otherwise be retried on the settle clock forever, spawning a child and
         #: walking the whole tree each time.
         self._retry: dict[str, tuple[int, float]] = {}
+        #: root id -> {title folder: hints}, in arrival order. This is the only
+        #: thing the daemon knows about *what* changed: an event names a path, the
+        #: path names a title, and the log says which title a run is for. The truth
+        #: is still the child's scan - a hint never authors an operation.
+        self._hints: dict[str, dict[str, int]] = {}
 
     # ── loop ────────────────────────────────────────────────────────────────
 
@@ -162,6 +417,18 @@ class Daemon:
         if self.settings.watch_mode == "off":
             self.logger.error("MF_WATCH_MODE=off: no daemon is started")
             return EXIT_CONFIG
+        guard = InstanceGuard.for_state_dir(self.settings.state_dir, logger=self.logger)
+        if not guard.acquire():
+            self.logger.error(
+                "another daemon already holds %s; refusing to run a second one over it",
+                self.settings.state_dir,
+            )
+            return EXIT_LOCKED
+        watch = SupervisorWatch.from_settings(
+            self.settings, on_gone=self.stop.set, logger=self.logger
+        )
+        if watch is not None:
+            watch.start()
         self.gate.start()
         self.source.start()
         self._announce()
@@ -175,6 +442,9 @@ class Daemon:
             self.logger.info("interrupted")
         finally:
             self.source.stop()
+            if watch is not None:
+                watch.stop()
+            guard.release()
             self.logger.info(
                 "daemon stopped (%d sync, %d full, %d sweep, %d failed)",
                 self.stats.syncs,
@@ -222,8 +492,44 @@ class Daemon:
             # must not pull a failing run forward every few seconds.
             if event.root_id not in self._retry:
                 self.gate.arm(event.root_id)
+            self._note_hint(event)
             if event.kind in (EventKind.DELETED, EventKind.MOVED):
                 self._schedule_sweep(self._now() + self.settings.liveness_grace_s)
+
+    def _note_hint(self, event: Event) -> None:
+        """Remember which title folder an event named, so the log can say it."""
+        title = self._title_of(event)
+        if title is None:
+            return
+        hints = self._hints.get(event.root_id)
+        if hints is None:
+            hints = self._hints[event.root_id] = {}
+        if title in hints:
+            hints[title] += 1
+        elif len(hints) < MAX_HINT_TITLES:
+            hints[title] = 1
+        else:
+            hints["(+ more)"] = hints.get("(+ more)", 0) + 1
+
+    def _title_of(self, event: Event) -> str | None:
+        """The first path component under the event's root: a title folder.
+
+        Events arrive for files deep inside a title (``.../Title (2024)/Title
+        (2024) - E01 1080p.mkv``), so the first component is the unit a
+        regeneration is *about*. A path that is not under its root names nothing.
+        """
+        source = self.sources.get(event.root_id)
+        if source is None or not event.path:
+            return None
+        root = str(source.path).rstrip("\\/")
+        path = str(event.path)
+        head = path[: len(root)]
+        if head.casefold() != root.casefold():
+            return None
+        rest = path[len(root) :].strip("\\/")
+        if not rest:
+            return None
+        return rest.split("\\")[0].split("/")[0] or None
 
     def wait_timeout(self) -> float:
         """How long the event source may block before a timer needs the loop."""
@@ -253,6 +559,7 @@ class Daemon:
         # the healthy ones with it.
         for root_id in ready:
             self.stats.syncs += 1
+            self._log_hints(root_id)
             if self._run(("sync", "--source", root_id)) == EXIT_OK:
                 self.gate.mark_ran(root_id)
                 self._retry.pop(root_id, None)
@@ -266,6 +573,31 @@ class Daemon:
                 "%s: next attempt in %.0fs (%d failed run(s))", root_id, delay, failures
             )
 
+    def _log_hints(self, root_id: str) -> None:
+        """Say which titles a run is for, then forget them.
+
+        This is the line that answers "what did the daemon touch and why": the
+        *what* is the child's own report (logged right after), and the *why* is
+        these title folders, in the order their first event arrived.
+        """
+        hints = self._hints.pop(root_id, None)
+        if not hints:
+            self.logger.info("%s: settled with no title hint (a poll or a safety net)", root_id)
+            return
+        total = sum(hints.values())
+        named = [title for title in hints if not title.startswith("(")]
+        shown = ", ".join(repr(title) for title in named[:HINT_NAMES_IN_LOG])
+        rest = len(named) - len(named[:HINT_NAMES_IN_LOG])
+        more = f" (+{rest} more title(s))" if rest > 0 else ""
+        self.logger.info(
+            "%s: %d event(s) under %d title(s): %s%s",
+            root_id,
+            total,
+            len(named),
+            shown or "-",
+            more,
+        )
+
     def _rearm_due(self, now: float) -> None:
         """Re-arm a root whose backoff has expired, once."""
         for root_id, (failures, not_before) in list(self._retry.items()):
@@ -278,7 +610,9 @@ class Daemon:
         if self._run(("sync", "--full")) == EXIT_OK:
             self.full_backoff = 0.0
             # The pass covered every root, so no root needs a second sync just
-            # because its signature moved while the pass was running.
+            # because its signature moved while the pass was running, and no hint
+            # is left owed.
+            self._hints.clear()
             now = self._now()
             for root_id in self.root_ids:
                 self.gate.mark_ran(root_id, now)
