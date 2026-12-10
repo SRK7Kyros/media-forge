@@ -207,8 +207,18 @@ the source in place. **Never call, restore or re-implement that tool.**
   only there, so without it the item keeps its art as server state (measured 2026-12-10:
   exactly 6 rows did, five films' `landscape.jpg` that no snapshot holds and one episode's
   poster). **That tree stores every item's Primary as `poster.jpg` whatever the kind**, so an
-  episode is read under that name and written under the clone's. The cascade, the names and
-  the measurements: `docs/anime-mixed-library.md`.
+  episode is read under that name and written under the clone's. **An episode no still exists
+  for gets a frame of its own video** (`mediaforge/thumbs.py`, `MF_ART_FRAME_FALLBACK`, on by
+  default; `posters --no-frames` turns it off for one run): one ffmpeg frame at
+  `FRAME_POSITION` = 10 % of the runtime, stepped through `FRAME_RETRIES` (18/26/35/45/60/75 %)
+  when the frame is black (`YAVG` < 24) or uniform (`YMAX-YMIN` < 12) - a refusal, never a black
+  tile. **A still always wins**: the mirror (and TMDb, for titles and seasons) is asked first,
+  a frame is written only when it answered nothing, and the frame thumb carries a JPEG `COM`
+  marker so the next run re-asks for a still and lets one replace it, while a real still is
+  never touched. The frame fallback is why `MF_FFMPEG`/`MF_FFPROBE` exist. Measured
+  2026-12-10: 463 thumbs filled (mean 32 180 B, median 0.40 s per frame, 0 refusals), the
+  4 663 thumbs already there byte-identical, and a second pass wrote nothing. The cascade, the
+  names and the measurements: `docs/anime-mixed-library.md`.
 
 - **Jellyfin's `DisplayOrder` is sticky and an NFO cannot clear it.**
   `MetadataService.MergeDisplayOrder` only assigns when the *source* value is

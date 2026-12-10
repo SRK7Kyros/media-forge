@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from mediaforge import posters
+from mediaforge import posters, thumbs
 from mediaforge.cli import _cmd_posters, build_parser
 from mediaforge.jellyfin import HttpJellyfinClient, LibraryItem, parse_library_items
 
@@ -612,6 +612,53 @@ def test_the_verb_is_registered_with_its_flags() -> None:
     assert args.dry_run is True
     assert args.library == "anime"
     assert args.refresh is False
+    assert args.no_frames is False
+
+
+def test_the_frame_fallback_is_off_when_the_setting_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``MF_ART_FRAME_FALLBACK=false`` and ``--no-frames`` both mean no ffmpeg."""
+    from mediaforge import cli
+
+    library: Fixture = build_library(tmp_path)
+    seen: list[object] = []
+
+    def capture(targets, **kwargs):
+        seen.append(kwargs.get("grab_frame"))
+        return [
+            posters.Outcome(target, posters.KEPT, "art is already there") for target in targets
+        ]
+
+    monkeypatch.setattr(posters, "apply", capture)
+    target = posters.Target(library="anime", name="Nana", folder=library.anime)
+
+    cli._art_apply(
+        replace(library.settings, art_frames=False),
+        [target],
+        mirrors=(),
+        refresh=False,
+        dry_run=False,
+    )
+    cli._art_apply(
+        replace(library.settings, art_frames=True),
+        [target],
+        mirrors=(),
+        refresh=False,
+        dry_run=False,
+        frames=False,
+    )
+    cli._art_apply(
+        replace(library.settings, art_frames=True),
+        [target],
+        mirrors=(),
+        refresh=False,
+        dry_run=False,
+    )
+
+    assert seen[0] is None
+    assert seen[1] is None
+    assert callable(seen[2])
 
 
 def test_the_command_targets_only_the_library_it_was_given(
@@ -762,6 +809,167 @@ def test_an_episode_writes_the_thumbnail_its_video_name_asks_for(tmp_path: Path)
     assert outcome.files == (("Bleach (2004) - S01E01-thumb.jpg", posters.MIRROR),)
     assert (season / "Bleach (2004) - S01E01-thumb.jpg").read_bytes() == JPEG
     assert not (season / "poster.jpg").exists(), "an episode never writes a season poster"
+
+
+# -- the frame fallback -------------------------------------------------------
+
+FRAME_JPEG = thumbs._stamped(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01" + b"1" * 64)
+
+
+def _episode(tmp_path: Path) -> posters.Target:
+    season = tmp_path / "Bleach (2004)" / "Season 01"
+    season.mkdir(parents=True, exist_ok=True)
+    video = season / "Bleach (2004) - S01E01.mkv"
+    video.write_bytes(b"video")
+    return posters.Target(
+        library="anime",
+        name="Bleach (2004) - S01E01",
+        folder=season,
+        item_id="e" * 32,
+        stem=video.stem,
+        video=video,
+    )
+
+
+def _shot() -> thumbs.Shot:
+    return thumbs.Shot(FRAME_JPEG, thumbs.FRAME_POSITION, 145.3, 1453.3, 1)
+
+
+def test_an_episode_no_still_exists_for_is_given_a_frame_of_itself(tmp_path: Path) -> None:
+    target = _episode(tmp_path)
+    asked: list[Path] = []
+
+    def grab(video: Path):
+        asked.append(video)
+        return _shot()
+
+    outcome = posters.apply(
+        [target],
+        fetch_json=None,
+        fetch_bytes=None,
+        fetch_file=_mirror({}),
+        grab_frame=grab,
+    )[0]
+
+    assert outcome.status == posters.WROTE
+    assert asked == [target.video]
+    assert outcome.files == (("Bleach (2004) - S01E01-thumb.jpg", posters.FRAME),)
+    assert (target.folder / "Bleach (2004) - S01E01-thumb.jpg").read_bytes() == FRAME_JPEG
+
+
+def test_a_real_still_always_beats_a_frame(tmp_path: Path) -> None:
+    target = _episode(tmp_path)
+
+    def refuse(video: Path):
+        raise AssertionError("a frame must never be taken when the mirror has a still")
+
+    outcome = posters.apply(
+        [target],
+        fetch_json=None,
+        fetch_bytes=None,
+        fetch_file=_mirror({("e" * 32, "poster.jpg"): JPEG}),
+        grab_frame=refuse,
+    )[0]
+
+    assert outcome.status == posters.WROTE
+    assert outcome.files == (("Bleach (2004) - S01E01-thumb.jpg", posters.MIRROR),)
+
+
+def test_a_frame_thumb_is_not_taken_again_on_the_next_run(tmp_path: Path) -> None:
+    target = _episode(tmp_path)
+    posters.apply(
+        [target],
+        fetch_json=None,
+        fetch_bytes=None,
+        fetch_file=_mirror({}),
+        grab_frame=lambda video: _shot(),
+    )
+
+    def refuse(video: Path):
+        raise AssertionError("a frame thumb already there is not re-cut")
+
+    second = posters.apply(
+        [target],
+        fetch_json=None,
+        fetch_bytes=None,
+        fetch_file=_mirror({}),
+        grab_frame=refuse,
+    )[0]
+
+    assert second.status == posters.KEPT
+    assert (target.folder / "Bleach (2004) - S01E01-thumb.jpg").read_bytes() == FRAME_JPEG
+
+
+def test_a_still_that_appears_later_replaces_the_frame(tmp_path: Path) -> None:
+    target = _episode(tmp_path)
+    posters.apply(
+        [target],
+        fetch_json=None,
+        fetch_bytes=None,
+        fetch_file=_mirror({}),
+        grab_frame=lambda video: _shot(),
+    )
+
+    def refuse(video: Path):
+        raise AssertionError("the mirror answered, so no frame is taken")
+
+    second = posters.apply(
+        [target],
+        fetch_json=None,
+        fetch_bytes=None,
+        fetch_file=_mirror({("e" * 32, "poster.jpg"): JPEG}),
+        grab_frame=refuse,
+    )[0]
+
+    assert second.status == posters.WROTE
+    assert second.files == (("Bleach (2004) - S01E01-thumb.jpg", posters.MIRROR),)
+    assert (target.folder / "Bleach (2004) - S01E01-thumb.jpg").read_bytes() == JPEG
+
+
+def test_a_refused_frame_leaves_the_tile_blank(tmp_path: Path) -> None:
+    target = _episode(tmp_path)
+
+    outcome = posters.apply(
+        [target],
+        fetch_json=None,
+        fetch_bytes=None,
+        fetch_file=_mirror({}),
+        grab_frame=lambda video: thumbs.Refusal("every position gave a black frame"),
+    )[0]
+
+    assert outcome.status == posters.NO_ART
+    assert "every position" in outcome.detail
+    assert not list(target.folder.glob("*.jpg"))
+
+
+def test_a_dry_run_names_the_frame_and_grabs_nothing(tmp_path: Path) -> None:
+    target = _episode(tmp_path)
+
+    def refuse(video: Path):
+        raise AssertionError("a dry run never runs ffmpeg")
+
+    outcome = posters.apply(
+        [target],
+        fetch_json=None,
+        fetch_bytes=None,
+        fetch_file=_mirror({}),
+        grab_frame=refuse,
+        dry_run=True,
+    )[0]
+
+    assert outcome.status == posters.WOULD_WRITE
+    assert "frame" in outcome.detail
+
+
+def test_without_the_fallback_the_episode_stays_blank_as_before(tmp_path: Path) -> None:
+    target = _episode(tmp_path)
+
+    outcome = posters.apply(
+        [target], fetch_json=None, fetch_bytes=None, fetch_file=_mirror({}), grab_frame=None
+    )[0]
+
+    assert outcome.status == posters.NO_ART
+    assert outcome.detail == "the image mirror holds no thumbnail for this episode"
 
 
 def test_a_second_run_writes_nothing_and_asks_nobody(tmp_path: Path) -> None:

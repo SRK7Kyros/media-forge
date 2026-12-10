@@ -16,7 +16,7 @@ import signal
 import sys
 import threading
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -30,6 +30,7 @@ from . import (
     expectations,
     fsutil,
     posters,
+    thumbs,
     title_identity,
     tmdb_structure,
     tvdb_specials,
@@ -1346,18 +1347,27 @@ def _art_apply(
     mirrors: tuple[Path, ...],
     refresh: bool,
     dry_run: bool,
+    frames: bool | None = None,
+    on_outcome: Callable[[posters.Outcome], None] | None = None,
 ) -> list[posters.Outcome]:
     api_key = anime_map.tmdb_api_key(settings.repo_root)
     offline = anime_map.is_offline(settings.repo_root)
     usable = api_key and not offline
+    wanted = settings.art_frames if frames is None else frames
     return posters.apply(
         targets,
         fetch_json=posters.tmdb_client(api_key, settings.jellyfin_timeout_s) if usable else None,
         fetch_bytes=posters.fetch_image if usable else None,
         fetch_file=posters.mirror_reader(mirrors),
+        grab_frame=(
+            thumbs.grabber(ffmpeg=settings.ffmpeg, ffprobe=settings.ffprobe)
+            if wanted
+            else None
+        ),
         refresh=refresh,
         dry_run=dry_run,
         art=posters.TITLE_ART,
+        on_outcome=on_outcome,
     )
 
 
@@ -1413,9 +1423,42 @@ def _art_now(
     missing = sum(
         1 for outcome in outcomes if outcome.status in (posters.NO_ART, posters.NO_MATCH)
     )
+    frames = sum(
+        sum(1 for _name, source in outcome.files if source == posters.FRAME)
+        for outcome in outcomes
+    )
+    if frames:
+        logger.info("art: %d thumbnail(s) taken from the episode itself", frames)
     if missing:
         logger.info("art: %d target(s) have no image to give them", missing)
     return outcomes
+
+
+def _progress(args: argparse.Namespace, total: int) -> Callable[[posters.Outcome], None]:
+    """One flushed line per target, so a long backfill is watchable in a log.
+
+    A ``--json`` run keeps stdout for the payload and writes the progress to
+    stderr, and the counter makes it obvious how far a long pass has got.
+    """
+    stream = sys.stderr if getattr(args, "json", False) else sys.stdout
+    seen = 0
+
+    def note(outcome: posters.Outcome) -> None:
+        nonlocal seen
+        seen += 1
+        target = outcome.target
+        where = target.folder.name
+        if target.season is not None or target.stem:
+            where = f"{target.folder.parent.name}/{target.folder.name}"
+        if target.stem:
+            where = f"{where}/{target.stem}"
+        print(
+            f"[{seen}/{total}] {outcome.status:<12} {target.library}/{where}  {outcome.detail}",
+            file=stream,
+            flush=True,
+        )
+
+    return note
 
 
 def _cmd_posters(args: argparse.Namespace) -> int:
@@ -1425,8 +1468,10 @@ def _cmd_posters(args: argparse.Namespace) -> int:
     Movie tile, every Season folder and every episode file under the libraries
     named. Each file is looked for in a mirror first - a copy of Jellyfin's own
     ``metadata/library`` tree, which is where the bytes it used to serve live -
-    and only what the mirror does not hold is asked of TMDB. A folder that
-    already holds a file is ``kept``: only ``--refresh`` rewrites one.
+    and only what the mirror does not hold is asked of TMDB. An episode no still
+    exists for is given a frame of its own video, unless ``--no-frames`` says
+    otherwise. A folder that already holds a file is ``kept``: only ``--refresh``
+    rewrites one, and a frame thumb is re-asked for a still on every run.
     """
     settings = _load(args)
     if not settings.jellyfin_api_key:
@@ -1488,6 +1533,8 @@ def _cmd_posters(args: argparse.Namespace) -> int:
         mirrors=mirrors,
         refresh=args.refresh,
         dry_run=args.dry_run,
+        frames=not args.no_frames,
+        on_outcome=_progress(args, len(targets)) if args.progress else None,
     )
     order = (
         posters.WROTE,
@@ -1780,6 +1827,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar="DIR",
         help="a copy of Jellyfin's metadata/library to restore from (repeatable)",
+    )
+    posters_cmd.add_argument(
+        "--no-frames",
+        action="store_true",
+        help="leave an episode no still exists for blank instead of taking one frame of it",
+    )
+    posters_cmd.add_argument(
+        "--progress",
+        action="store_true",
+        help="print one flushed line per target as it is reached, for a long backfill",
     )
     posters_cmd.set_defaults(func=_cmd_posters)
 

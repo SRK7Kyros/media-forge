@@ -77,6 +77,9 @@ class Settings:
     jellyfin_lib_ids: dict[str, str]
     art_enabled: bool
     art_mirrors: tuple[Path, ...]
+    art_frames: bool
+    ffmpeg: str
+    ffprobe: str
     raw: dict[str, str]
 
     def library_path(self, library: str) -> Path:
@@ -306,6 +309,9 @@ def load_settings(repo: Path | None = None, environ: Mapping[str, str] | None = 
             for part in _get(env, "MF_ART_MIRROR", "").split(";")
             if part.strip()
         ),
+        art_frames=_bool(env, "MF_ART_FRAME_FALLBACK", True),
+        ffmpeg=_get(env, "MF_FFMPEG", "ffmpeg").strip() or "ffmpeg",
+        ffprobe=_get(env, "MF_FFPROBE", "ffprobe").strip() or "ffprobe",
         raw=env,
     )
 

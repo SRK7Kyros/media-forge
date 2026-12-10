@@ -58,12 +58,12 @@ from __future__ import annotations
 import re
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import anime_map, fsutil
+from . import anime_map, fsutil, thumbs
 from .jellyfin import LibraryItem
 
 POSTER_NAME = "poster.jpg"
@@ -100,6 +100,10 @@ FAILED = "failed"
 #: the network. The mirror is preferred: no quota, no re-encoding, no drift.
 MIRROR = "mirror"
 TMDB = "tmdb"
+#: And the last resort, for an episode no still exists for: a frame of the
+#: episode itself (:mod:`mediaforge.thumbs`). Never a substitute for a still - it
+#: is asked for only after the mirror came back empty.
+FRAME = "frame"
 
 SEARCH_KINDS = frozenset({"tv", "movie"})
 TV_ONLY = frozenset({"tv"})
@@ -142,9 +146,10 @@ class Target:
     already holds for the folder, which removes the name search entirely.
 
     A non-empty ``stem`` makes this an **episode**: ``folder`` is the season
-    directory and the thumbnail is ``<stem>-thumb.jpg`` beside ``<stem>.mkv``.
-    ``item_id`` is what a mirror is keyed by - Jellyfin's own ``metadata/library``
-    folders are named after the item, so it is the only handle a restore has.
+    directory and the thumbnail is ``<stem>-thumb.jpg`` beside ``<video>``.
+    ``video`` is the file a frame may be taken out of, and ``item_id`` is what a
+    mirror is keyed by - Jellyfin's own ``metadata/library`` folders are named
+    after the item, so it is the only handle a restore has.
     """
 
     library: str
@@ -156,6 +161,7 @@ class Target:
     film: bool = False
     tmdb: str = ""
     stem: str = ""
+    video: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -289,6 +295,7 @@ def episodes(
                 folder=folder,
                 item_id=item.item_id,
                 stem=video.stem,
+                video=video,
             )
         )
     return found
@@ -467,9 +474,11 @@ def apply(
     fetch_json: FetchJson | None,
     fetch_bytes: FetchBytes | None,
     fetch_file: FetchFile | None = None,
+    grab_frame: thumbs.GrabFrame | None = None,
     refresh: bool = False,
     dry_run: bool = False,
     art: Iterable[str] = SEASON_ART,
+    on_outcome: Callable[[Outcome], None] | None = None,
 ) -> list[Outcome]:
     """Give every target the files it lacks. One failure never stops the run.
 
@@ -477,22 +486,30 @@ def apply(
     Jellyfin saved are the exact image it served, so reusing them costs no quota
     and cannot drift from what the tile used to show. ``art`` is only ever the
     list a title is filled from; a season and an episode have one file each.
-    A ``None`` reader is a source that is switched off - no TMDB key, say - and
-    leaves the names it would have covered simply absent.
+
+    ``grab_frame`` is the last resort for an episode and is called only when the
+    mirror had no still for it: a frame of the video itself beats a blank tile,
+    never a still. A ``None`` reader is a source that is switched off - no TMDB
+    key, say - and leaves the names it would have covered simply absent.
+
+    ``on_outcome`` is told each outcome as it is reached, which is what lets a long
+    backfill print its progress instead of going silent until the end.
     """
     outcomes: list[Outcome] = []
     for target in chosen:
-        outcomes.append(
-            _one(
-                target,
-                fetch_json=fetch_json,
-                fetch_bytes=fetch_bytes,
-                fetch_file=fetch_file,
-                refresh=refresh,
-                dry_run=dry_run,
-                art=art,
-            )
+        outcome = _one(
+            target,
+            fetch_json=fetch_json,
+            fetch_bytes=fetch_bytes,
+            fetch_file=fetch_file,
+            grab_frame=grab_frame,
+            refresh=refresh,
+            dry_run=dry_run,
+            art=art,
         )
+        outcomes.append(outcome)
+        if on_outcome is not None:
+            on_outcome(outcome)
     return outcomes
 
 
@@ -502,17 +519,31 @@ def _one(
     fetch_json: FetchJson | None,
     fetch_bytes: FetchBytes | None,
     fetch_file: FetchFile | None,
+    grab_frame: thumbs.GrabFrame | None,
     refresh: bool,
     dry_run: bool,
     art: Iterable[str],
 ) -> Outcome:
     names = art_names(target, art)
-    missing = [name for name in names if refresh or not _has_bytes(target.folder / name)]
+    present = {name for name in names if _has_bytes(target.folder / name)}
+    missing = [name for name in names if refresh or name not in present]
+    from_frame = _from_frame(target, names, present, refresh=refresh)
+    if from_frame:
+        # A frame is a fallback, never a still: ask the mirror again, because a
+        # real image it has gained since is the better answer for this tile.
+        missing = [name for name in names if name in present]
     if not missing:
         return Outcome(target, KEPT, f"{_spoken(names)} already there")
     try:
         if target.stem:
-            return _episode(target, missing, fetch_file=fetch_file, dry_run=dry_run)
+            return _episode(
+                target,
+                missing,
+                fetch_file=fetch_file,
+                grab_frame=grab_frame,
+                keep=from_frame,
+                dry_run=dry_run,
+            )
         if target.season is not None:
             return _season(
                 target,
@@ -534,19 +565,51 @@ def _one(
         return Outcome(target, FAILED, f"{type(exc).__name__}: {exc}")
 
 
+def _from_frame(
+    target: Target, names: Sequence[str], present: set[str], *, refresh: bool
+) -> bool:
+    """True when the thumb on disk is one this pass took from the video.
+
+    The file says so itself (:func:`mediaforge.thumbs.is_frame`), which is what
+    lets a still that appears later replace it while leaving every real still
+    alone.
+    """
+    if not target.stem or refresh or not names or names[0] not in present:
+        return False
+    return thumbs.is_frame(target.folder / names[0])
+
+
 def _episode(
     target: Target,
     missing: list[str],
     *,
     fetch_file: FetchFile | None,
+    grab_frame: thumbs.GrabFrame | None,
+    keep: bool,
     dry_run: bool,
 ) -> Outcome:
+    name = target.stem + THUMB_SUFFIX
     restored, left = _mirror(target, missing, fetch_file)
-    if not restored:
-        return Outcome(
-            target, NO_ART, "the image mirror holds no thumbnail for this episode"
-        )
-    return _store(target, restored, left, dry_run=dry_run)
+    if restored:
+        return _store(target, restored, left, dry_run=dry_run)
+    if keep:
+        return Outcome(target, KEPT, f"{name} is a frame of the episode and no still has appeared")
+    if dry_run:
+        return Outcome(target, WOULD_WRITE, f"would take a frame of {target.name} for {name}")
+    if grab_frame is None:
+        return Outcome(target, NO_ART, "the image mirror holds no thumbnail for this episode")
+    if target.video is None:
+        return Outcome(target, NO_ART, "the episode names no video file to take a frame of")
+    shot = grab_frame(target.video)
+    if isinstance(shot, thumbs.Refusal):
+        return Outcome(target, NO_ART, f"{name}: {shot.reason}")
+    return _store(
+        target,
+        {name: (shot.data, FRAME)},
+        [],
+        dry_run=False,
+        reason=f"({shot.describe()})",
+    )
 
 
 def _title(

@@ -71,6 +71,42 @@ the surviving old rows onto the new ids stays refused (D1). Evidence: `fairy-aft
 `n2-store-shape.txt` and the snapshot/delta scripts in
 `C:\ProgramData\media-forge\proof\2026-12-08-tile-identity\`.
 
+**N3 - CLOSED 2026-12-10: episode thumbnails had only an expiring source.**
+`MF_ART_MIRROR` points at Jellyfin's `metadata/library` inside two volume shadow
+copies, which expire. `posters._episode` never asks TMDb - an episode thumb is
+mirror-only - so before the frame fallback an episode whose `*-thumb.jpg` was missing
+could only be restored from a snapshot that still held it. Measured 2026-12-10: the
+clone held **4,663** episode thumbs and **463** anime episodes had none (`posters
+--library anime --dry-run` -> `4760 kept, 463 no-art`, exit 1, every one of the 463 an
+episode). The server's live `metadata/library` covered none of them either: it stores
+every item's image as `poster.jpg`, which `posters` does read for an episode, and it
+held no image at all for those 463. Shadow copy **2 was already gone**; copy **5**
+(10/12/2026 01:52, 5,606 image files) was the only live one, and copy 3 (5203 images)
+is what follows it. A missing mirror root is not a failure - a run with every root
+pointing at a nonexistent path completes, keeps what already holds art, and classifies
+the gap as before.
+
+**CLOSED by** the frame fallback (`mediaforge/thumbs.py`, `MF_ART_FRAME_FALLBACK`): an
+episode no still exists for is given one frame of its own video, so a missing thumb is
+re-cut from the episode itself and a *new* episode no longer arrives blank. Measured on
+the backfill (`posters --library anime --skip titles --skip seasons`): **463** thumbs
+written, **14 899 160 B** (mean 32 180 B), median **0.40 s** per frame, **0** episodes
+refused a frame. The **4,663** thumbs that already existed stayed byte-identical
+(SHA256, 0 changed, 0 removed); all 463 new files carry the `media-forge frame` `COM`
+marker. A second full pass wrote **0** (`5126 kept`, 6.7 s) and a snapshot of all
+**15,768** entries in the clone differed in **0**; the daemon's own pass the same day
+reported `art: 5223 item(s) hold their covers in the clone, 0 written this run`. A new
+episode item (scan 3.1 s after the refresh) got its frame in one pass
+(`1 wrote (1 from frame)`, 141 s of 1,405 s = 10 %, try 1), and a deleted frame thumb
+came back **byte-identical** from the same pass. Residue: the exact image the server
+used to serve is not recoverable once every snapshot expires - the tile then shows a
+frame, and only a snapshot that still holds the still can replace it. And because the
+art pass takes its targets from the server's item list and runs before the library
+refresh, an episode gets its frame on the first pass *after* the server has scanned it.
+Surviving tests: `tests/test_thumbs.py`, and `tests/test_posters.py` (frame written,
+still beats frame, no re-cut on a second run, still replaces frame, refusal leaves the
+tile blank). Evidence: `C:\ProgramData\media-forge\proof\2026-12-10-frame-thumbs\`.
+
 ## Note
 
 **N1 - the two segment stores disagree on garbage, by design.**
@@ -87,23 +123,3 @@ rescan its 102 episodes held **102 `Type=0` and zero `Type=1`** while 60 had an 
 and after it 102 of each - the rows moved with the pass, not with the segments. Use it to
 ask "was this item ever analysed for this kind", never "did the last pass succeed" -
 `AnalyzedItems 426/426` was read that way once and was wrong (2026-12-09).
-
-**N3 - episode thumbnails exist only in the clone; their one source is expiring.**
-`MF_ART_MIRROR` points at Jellyfin's `metadata/library` inside two volume shadow
-copies, which expire. `posters._episode` never asks TMDb - an episode thumb is
-mirror-only - so an episode whose `*-thumb.jpg` is missing can only be restored from
-a snapshot that still holds it. Measured 2026-12-10: the clone holds **4,663**
-episode thumbs and **463** anime episodes have none (`posters --library anime
---dry-run` -> `4760 kept, 463 no-art`, exit 1, and every one of the 463 is an
-episode: *the image mirror holds no thumbnail for this episode*). The server's live
-`metadata/library` holds **0** `*-thumb.jpg` (it stores every item's image as
-`poster.jpg`), so it cannot cover them. Shadow copy **2 is already gone**; copy
-**5** (10/12/2026 01:52, 5,606 image files) is alive now and rotates out with the
-next snapshot, leaving copy 3 (5203 images) and then nothing. A missing mirror root
-is not a failure - a run with every root pointing at a nonexistent path completes,
-keeps all 4,760 items that already hold art, and classifies the 463 exactly as
-before; title and season art still falls back to TMDb. **Closed by** fetching
-episode stills from a provider that has them (TMDb's `/tv/.../season/.../episode...
-/still_path`, or a local frame grab) or by pinning a snapshot; until then, a deleted
-or relinked episode thumb is unrecoverable and a *new* episode arrives with none.
-Artifacts: `C:\ProgramData\media-forge\proof\2026-12-10-service\`.

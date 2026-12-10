@@ -232,11 +232,27 @@ the server has, and a mirror is keyed by exactly those. A second run writes
 nothing - each name is kept if it is on disk, so the common case is one `stat`
 per file. `mediaforge posters` is the same pass on its own, with `--dry-run`,
 `--refresh`, `--library`, `--only`, `--skip titles|seasons|episodes` and
-`--mirror DIR` (repeatable). Nothing is ever written outside the clone library -
+`--mirror DIR` (repeatable) and `--no-frames`. Nothing is ever written outside the clone library -
 a title folder that is itself a link to another volume is refused, so the
 physical tree stays as the downloader wrote it - and art never counts as content
 when the planner decides a folder is empty, so a fully vacated tile still goes
 away with its covers.
+
+**Where no still exists, the episode supplies one** (`mediaforge/thumbs.py`,
+`MF_ART_FRAME_FALLBACK`, `--no-frames` to leave such a tile blank for one run).
+A still always wins: the mirror is asked first, TMDb next for the titles and
+seasons it covers, and only an episode both answered nothing for is given one
+ffmpeg frame at `FRAME_POSITION` - a tenth of the way into the episode - stepped
+forward through `FRAME_RETRIES` (18/26/35/45/60/75 %) while the frame there is
+black (`YAVG` < 24) or uniform (`YMAX - YMIN` < 12). A video that cannot be read,
+holds no video stream, or gives no usable frame at any of the seven positions is
+refused and the tile stays blank: a black tile is never written. The frame thumb
+carries a JPEG `COM` marker, which is how the next run knows it may be replaced
+by a still that has appeared since and why a real still is never overwritten.
+Measured 2026-12-10 over the Anime library: **463** thumbs written (**14 899 160 B**,
+mean 32 180 B, median **0.40 s** per frame), every one of the 4,663 thumbs that were
+already there byte-identical, and a second pass writing **0**. `--progress` prints one
+flushed line per target, which is what makes a long backfill watchable in a log.
 
 ## Configuration
 

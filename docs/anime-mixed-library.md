@@ -280,6 +280,28 @@ it stores every item's Primary as `poster.jpg` whatever the kind, so an episode'
 clone's name finds nothing (measured: the first run restored 166 files and reported 5 125
 `no-art`, all of them episodes, before the mapping was added).
 
+**An episode no still exists for gets a frame of its own video** (`mediaforge/thumbs.py`, on
+under `MF_ART_FRAME_FALLBACK`, `posters --no-frames` for one run). The mirror is asked first and
+a still always wins; only when it answers nothing is ffmpeg asked for one frame at
+`FRAME_POSITION` (10 % of the runtime), stepped forward through `FRAME_RETRIES` when that frame
+is black (`YAVG` < 24) or uniform (`YMAX - YMIN` < 12) - a black or flat tile is refused, never
+written. The frame thumb is stamped with a JPEG `COM` marker (`media-forge frame`), so the next
+run knows it is a fallback and re-asks the mirror for a still, while a real still on disk is
+never touched. TMDb contributes no episode stills here: measured 2026-12-10, the four largest
+gaps (Dragon Ball Z, Yu-Gi-Oh! 5D's, Yu-Gi-Oh! Sevens, Detective Conan) have no usable still for
+that era and no derived record to map a TMDb season onto, which is why the frame is taken from
+the episode itself instead of guessed from a provider.
+
+Measured 2026-12-10, one backfill pass over the Anime library: **463** thumbs written
+(**14 899 160 B**, mean 32 180 B), median **0.40 s** per frame (mean 0.50 s, worst 5.6 s
+where four positions were refused), **0** episodes refused a frame; the **4,663** thumbs
+that already existed stayed byte-identical (SHA256, 0 changed, 0 removed) and all 463 new
+files carry the marker. A second pass wrote **0** (`5126 kept`, 6.7 s) and a snapshot of
+every one of the clone's **15,768** entries differed in nothing, so an existing frame is
+not re-cut; a deleted frame thumb comes back byte-identical, since the position is a
+fraction of the runtime and not a guess. Evidence:
+`C:\ProgramData\media-forge\proof\2026-12-10-frame-thumbs\`.
+
 End state on 2026-12-10, after the library's image refresh: **4 856 files** under
 `D:\Media\Jellyfin\Anime` and **4 856** `BaseItemImageInfos` rows naming them, 32/32 titles with
 a poster, backdrop, logo and landscape, 65/65 seasons with their own, 4 663/5 126 episode
