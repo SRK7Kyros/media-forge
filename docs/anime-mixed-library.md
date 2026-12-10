@@ -203,3 +203,35 @@ part of this change.
 
 Scripts and snapshots: `C:\ProgramData\media-forge\proof\2026-12-10-anime-films\`.
 
+
+## The conversion, as performed on 2026-12-10
+
+Measured end state: library `Anime` is `mixed`, the five film tiles are **Movie**, and the
+rest of the library is unchanged - 5 219 of 5 229 item ids carried over, 313 user-data rows
+with identical played flags and play counts, 5 032 items with 9 255 segment rows. The ten
+ids that did not carry are the five tiles' old `Series` items and the `Episode` items inside
+them. Full account and every script: `C:\ProgramData\media-forge\proof\2026-12-10-mixed-flip\`.
+
+Two things this cost, both worth knowing before anyone repeats it:
+
+- **`DELETE /Library/VirtualFolders` does not reset the library's type.** It removes the
+  config entry; the `CollectionFolder` item stays in `BaseItems` with the `CollectionType`
+  it was created with, and re-creating the entry reuses that same `ItemId`. So the scan keeps
+  resolving children by the old type while `GET /Library/VirtualFolders` reports the new one
+  - a `tvshows` library re-created as `mixed` kept typing flat film tiles as `Series`, and
+  `POST /Library/VirtualFolders` with `collectionType=mixed` did not change it either. The
+  fix is `DELETE /Items/{libraryId}` on the stale `CollectionFolder` item, then re-create the
+  entry: the next scan resolved the tiles as `Movie`. That item delete does **not** touch the
+  media tree (10 352 entries under the clone before and after); deleting the *child* items
+  does delete their files, which are the clone's symlinks.
+- **A fresh scratch library cannot reproduce this defect.** Seven probes over the same flat
+  tile - replayed `LibraryOptions`, `TypeOptions` emptied, a sibling series folder beside it,
+  a plain directory and a junction, `collectionType=mixed` and none - all resolved `Movie`.
+  Only the real library failed, and only because of the inherited item row. A probe that
+  builds its own library therefore proves the *shape*, never the *migration*.
+- **The attached rows come back.** Right after the item delete, the same query read
+  `UserData` 1 row and `MediaSegments` 0 for the library. One run of the library's own Media
+  Segment Scan (`TaskExtractMediaSegments`) re-projected all 9 255 rows in ~40 s from the
+  plugin's store (`introskipper-v2.db`, keyed by the same path-derived item ids), and the
+  313 user-data rows read identical to the snapshot. A mid-flight count is not a state to
+  act on.
