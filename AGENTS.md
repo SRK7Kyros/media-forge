@@ -146,11 +146,15 @@ the source in place. **Never call, restore or re-implement that tool.**
   `Global\MediaForgeSupervisor-<hash>` and restarts `mediaforge daemon` forever (60 s
   on exit 4, 30→300 s backoff on a short-lived child); `daemon` holds its own
   `Global\MediaForgeDaemon-<sha1(state_dir)>` mutex and exits 4 when taken. The
-  supervisor exports `MF_SUPERVISOR_PID` and the daemon exits within 5 s of it
-  disappearing - an orphan would hold the state mutex and every restart would answer
-  exit 4. Measured 2026-12-10: kill the supervisor → back in 43 s via the 1-minute
-  net (`RestartOnFailure` alone did **not** bring it back); kill the daemon → back in
-  30 s; a hand-started second daemon exits 4 in 0 s. **S4U, not Password**: Task
+  supervisor exports `MF_SUPERVISOR_PID`, which the daemon polls every 5 s: on the
+  supervisor's death it stops (finishing any run in flight first) instead of
+  orphaning the state mutex. The supervisor in turn watches **its own launcher**,
+  because Task Scheduler's End stops only the `wscript` - so
+  `Stop-ScheduledTask MediaForge` takes the supervisor and the daemon down in ~3 s
+  (measured 2026-12-10: 3 s, then a clean start). Measured 2026-12-10: kill the
+  supervisor → daemon gone, back in 43 s via the 1-minute net (`RestartOnFailure`
+  alone did **not** bring it back); kill the daemon → back in 30 s; a hand-started
+  second daemon exits 4 in 0 s. **S4U, not Password**: Task
   Scheduler cannot copy a stored credential, so `LogonType Password` needs
   `Install-MediaForgeTask.ps1 -AccountPassword <windows password>` (or
   `OC_ACCOUNT_PASSWORD`); without one the script registers S4U and says so. `.venv`

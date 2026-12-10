@@ -377,10 +377,15 @@ MediaForge (Task Scheduler, as DESKTOP-1EHVJ82\Giulio, Highest, Hidden)
   **4** with "another daemon already holds ...". The daemon-name is keyed on the
   state directory on purpose: a scratch clone with its own state dir is allowed to
   run beside the real one.
-- **The supervisor exports `MF_SUPERVISOR_PID`.** A daemon it started exits within
-  5 s of that pid disappearing. Without it an orphan keeps the state mutex and every
-  later restart answers exit 4 - measured: killing the supervisor's pwsh left a
-  daemon that blocked the task until it was killed by hand.
+- **The supervisor exports `MF_SUPERVISOR_PID`.** A daemon it started polls that pid
+  every 5 s and stops when it is gone, finishing any run in flight first. Without it
+  an orphan keeps the state mutex and every later restart answers exit 4 - measured:
+  killing the supervisor's pwsh left a daemon that blocked the task until it was
+  killed by hand.
+- **The supervisor watches its launcher.** Task Scheduler's End stops the `wscript`
+  and nothing further, so the supervisor polls its parent pid too and, when it is
+  gone, kills the daemon and exits. `Stop-ScheduledTask MediaForge` therefore leaves
+  no process behind (measured: 3 s) and the next start is clean.
 - **Restart policies**: exit 4 waits 60 s (someone else is writing); a child that
   lived under a minute backs off 30/60/120/240/300 s; a run that lasted a minute
   restarts on the short clock. The loop never exits, so "it died" can never become
@@ -558,10 +563,11 @@ start and exit to `logs\supervisor.log`.
 
 **The supervisor holds the old code.** It starts one python child and that child
 keeps the modules it imported, so a code change reaches the tree only when the task
-is restarted: `Stop-ScheduledTask MediaForge`, then `Start-ScheduledTask MediaForge`.
-The orphaned daemon now stops itself within 5 s of the supervisor going away, so the
-old "kill any leftover `python -m mediaforge`" step is a check, not a chore:
-`mediaforge status` / `Get-CimInstance Win32_Process` should show none.
+is restarted: `Stop-ScheduledTask MediaForge`, wait a few seconds, then
+`Start-ScheduledTask MediaForge`. The stop now takes the whole tree down by itself -
+the supervisor watches its launcher and kills its daemon when the task's `wscript`
+goes (measured: 3 s) - and `Get-CimInstance Win32_Process` should show no
+`-m mediaforge` process in the gap.
 
 **Do not pipe the child's stderr into a PowerShell pipeline while
 `$ErrorActionPreference = 'Stop'`**: with `2>&1` each stderr line becomes an

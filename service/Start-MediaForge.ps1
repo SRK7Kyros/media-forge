@@ -113,6 +113,33 @@ if (-not (Enter-SingleInstance -Key $RepoRoot)) {
     exit 0
 }
 
+# Task Scheduler's End action terminates the wscript it launched and nothing
+# further, so a stopped task leaves this process (and the daemon) running with the
+# mutex held: measured 2026-12-10, Stop-ScheduledTask left both alive and every
+# later start exited at the mutex above. Watch the launcher instead: when it is
+# gone, exit - the daemon follows within 5 s and the next start gets a clean tree.
+try {
+    $script:ParentPid = [int](Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId
+}
+catch { $script:ParentPid = 0 }
+
+function Test-LauncherAlive {
+    if ($script:ParentPid -le 0) { return $true }
+    return [bool](Get-Process -Id $script:ParentPid -ErrorAction SilentlyContinue)
+}
+
+function Wait-OrExit {
+    param([int]$Seconds, [string]$Why = '')
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline) {
+        if (-not (Test-LauncherAlive)) {
+            Write-Line "the task launcher (PID $script:ParentPid) is gone$Why; exiting"
+            exit 0
+        }
+        Start-Sleep -Milliseconds 1000
+    }
+}
+
 try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch { }
 
 # The readable log belongs in the workspace, not under %ProgramData% and never
@@ -152,7 +179,17 @@ while ($true) {
             -RedirectStandardOutput $outFile -RedirectStandardError $errFile
         Write-Line "daemon PID $($proc.Id)"
         try { $proc.PriorityClass = 'BelowNormal' } catch { }
-        $proc.WaitForExit()
+        # WaitForExit() alone would block for the daemon's whole life and never
+        # notice that the task was stopped. Poll instead, so the child goes down
+        # with this process.
+        while (-not $proc.HasExited) {
+            if (-not (Test-LauncherAlive)) {
+                Write-Line "the task launcher (PID $script:ParentPid) is gone; stopping the daemon"
+                try { Stop-Process -Id $proc.Id -Force } catch { }
+                exit 0
+            }
+            Start-Sleep -Milliseconds 1000
+        }
         $code = $proc.ExitCode
     }
     catch {
@@ -172,7 +209,7 @@ while ($true) {
     # daemon somebody started by hand. Wait that one out rather than fighting
     # for the same state directory.
     if ($code -eq 4) {
-        Start-Sleep -Seconds 60
+        Wait-OrExit -Seconds 60 -Why ' (exit 4)'
         continue
     }
 
@@ -183,5 +220,5 @@ while ($true) {
     if ($ran -ge 60) { $streak = 0 } else { $streak = [Math]::Min($streak + 1, 4) }
     $delay = [Math]::Min($RestartDelaySeconds * [Math]::Pow(2, $streak), 300)
     if ($streak -gt 0) { Write-Line "short-lived run: waiting $([int]$delay)s before the next attempt" }
-    Start-Sleep -Seconds ([int]$delay)
+    Wait-OrExit -Seconds ([int]$delay) -Why ' while waiting to restart'
 }
