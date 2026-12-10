@@ -36,7 +36,7 @@ from . import fsutil
 from .config import Settings, SourceRoot
 from .linker import Linker
 from .models import Op
-from .reconciler import prune_empty_library_dirs
+from .reconciler import FOLDER_FILES, prune_empty_library_dirs
 from .scan import probe_title_dirs
 from .state import LinkRecord, SqliteStateStore
 
@@ -317,15 +317,15 @@ class LivenessSweeper:
                 ]
                 folders.append((dirpath, list(dirnames), list(filenames)))
             for dirpath, dirnames, filenames in reversed(folders):
-                # Any file that is not the folder's own NFO means the folder is not empty.
-                leftovers = any(name not in FOLDER_NFOS for name in filenames)
+                # Anything this tool did not write keeps the folder alive.
+                leftovers = any(name not in FOLDER_FILES for name in filenames)
                 has_kept_child = any(
                     fsutil.normalise(Path(dirpath) / name) in keeps for name in dirnames
                 )
                 if leftovers or has_kept_child:
                     keeps.add(fsutil.normalise(dirpath))
                     continue
-                for name in FOLDER_NFOS:
+                for name in FOLDER_FILES:
                     candidate = Path(dirpath) / name
                     if fsutil.exists(candidate):
                         self._unlink(candidate)

@@ -9,7 +9,9 @@ and that an existing poster is never replaced by a plain run.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -57,13 +59,17 @@ class FakeTmdb:
     ) -> None:
         self.answers = dict(answers or {})
         self.shows = dict(shows or {})
+        self.images: dict[tuple[str, str], dict] = {}
         self.queries: list[str] = []
         self.paths: list[str] = []
 
     def __call__(self, path: str, params: Mapping[str, str]) -> dict:
         self.paths.append(path)
-        if path.startswith("/tv/"):
-            return self.shows[path.split("/")[2]]
+        parts = path.strip("/").split("/")
+        if parts[0] in ("tv", "movie"):
+            if len(parts) == 2:
+                return self.shows[parts[1]]
+            return self.images.get((parts[0], parts[1]), {})
         assert path == "/search/multi", f"unexpected TMDB path {path}"
         self.queries.append(params["query"])
         return {"results": self.answers.get(params["query"], [])}
@@ -655,3 +661,267 @@ def test_the_command_targets_only_the_library_it_was_given(
     assert code == 0
     assert seen == [("Nana",)]
     assert "1 kept" in capsys.readouterr().out
+
+
+# -- mirror, full art set, episodes -------------------------------------------
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+
+
+def _mirror(files: Mapping[tuple[str, str], bytes]):
+    def read(item_id: str, name: str) -> bytes | None:
+        return files.get((item_id, name))
+
+    return read
+
+
+def test_the_mirror_is_asked_first_and_tmdb_is_never_touched(tmp_path: Path) -> None:
+    target = _target(tmp_path, "Bleach (2004)")
+    target = posters.Target(
+        library="anime", name="Bleach", folder=target.folder, item_id="a" * 32
+    )
+
+    def refuse(path: str, params: Mapping[str, str]) -> dict:
+        raise AssertionError("TMDB must not be asked when the mirror answers")
+
+    outcome = posters.apply(
+        [target],
+        fetch_json=refuse,
+        fetch_bytes=lambda url: (_ for _ in ()).throw(AssertionError("no download")),
+        fetch_file=_mirror({("a" * 32, "poster.jpg"): JPEG}),
+    )[0]
+
+    assert outcome.status == posters.WROTE
+    assert (target.folder / "poster.jpg").read_bytes() == JPEG
+    assert outcome.files == (("poster.jpg", posters.MIRROR),)
+
+
+def test_a_title_takes_every_art_file_and_each_keeps_its_own_source(
+    tmp_path: Path,
+) -> None:
+    target = _target(tmp_path, "The Last Attack (2024)")
+    target = posters.Target(
+        library="anime",
+        name="The Last Attack",
+        folder=target.folder,
+        item_id="b" * 32,
+        film=True,
+        tmdb="1333100",
+    )
+    tmdb = FakeTmdb()
+    film = _entry("The Last Attack", kind="movie", year="2024")
+    film["backdrop_path"] = "/backdrop.jpg"
+    tmdb.shows["1333100"] = film
+    tmdb.images[("movie", "1333100")] = {
+        "logos": [{"file_path": "/logo.png", "iso_639_1": "en", "vote_average": 5.0}]
+    }
+    mirrored = {
+        ("b" * 32, "poster.jpg"): JPEG,
+        ("b" * 32, "landscape.jpg"): JPEG,
+    }
+
+    outcome = posters.apply(
+        [target],
+        fetch_json=tmdb,
+        fetch_bytes=lambda url: PNG if url.endswith(".png") else JPEG,
+        fetch_file=_mirror(mirrored),
+        art=posters.TITLE_ART,
+    )[0]
+
+    assert outcome.status == posters.WROTE
+    assert dict(outcome.files) == {
+        "poster.jpg": posters.MIRROR,
+        "backdrop.jpg": posters.TMDB,
+        "logo.png": posters.TMDB,
+        "landscape.jpg": posters.MIRROR,
+    }
+    for name in posters.TITLE_ART:
+        assert (target.folder / name).is_file()
+
+
+def test_an_episode_writes_the_thumbnail_its_video_name_asks_for(tmp_path: Path) -> None:
+    season = tmp_path / "Bleach (2004)" / "Season 01"
+    season.mkdir(parents=True)
+    (season / "Bleach (2004) - S01E01.mkv").write_bytes(b"video")
+    target = posters.Target(
+        library="anime",
+        name="Bleach (2004) - S01E01",
+        folder=season,
+        item_id="c" * 32,
+        stem="Bleach (2004) - S01E01",
+    )
+
+    outcome = posters.apply(
+        [target],
+        fetch_json=FakeTmdb(),
+        fetch_bytes=lambda url: JPEG,
+        fetch_file=_mirror({("c" * 32, "poster.jpg"): JPEG}),
+    )[0]
+
+    assert outcome.status == posters.WROTE
+    assert outcome.files == (("Bleach (2004) - S01E01-thumb.jpg", posters.MIRROR),)
+    assert (season / "Bleach (2004) - S01E01-thumb.jpg").read_bytes() == JPEG
+    assert not (season / "poster.jpg").exists(), "an episode never writes a season poster"
+
+
+def test_a_second_run_writes_nothing_and_asks_nobody(tmp_path: Path) -> None:
+    target = _target(tmp_path, "Bleach (2004)")
+    target = posters.Target(
+        library="anime", name="Bleach", folder=target.folder, item_id="d" * 32
+    )
+    files = {
+        ("d" * 32, name): PNG if name.endswith(".png") else JPEG
+        for name in posters.TITLE_ART
+    }
+    reads: list[str] = []
+
+    def counting(item_id: str, name: str) -> bytes | None:
+        reads.append(name)
+        return files.get((item_id, name))
+
+    first = posters.apply(
+        [target], fetch_json=FakeTmdb(), fetch_bytes=lambda u: JPEG, fetch_file=counting,
+        art=posters.TITLE_ART,
+    )[0]
+    second = posters.apply(
+        [target], fetch_json=FakeTmdb(), fetch_bytes=lambda u: JPEG, fetch_file=counting,
+        art=posters.TITLE_ART,
+    )[0]
+
+    assert first.status == posters.WROTE
+    assert second.status == posters.KEPT
+    assert len(reads) == len(posters.TITLE_ART), "the second run stats before it reads"
+
+
+def test_a_name_the_mirror_lacks_is_reported_rather_than_invented(tmp_path: Path) -> None:
+    target = _target(tmp_path, "Bleach (2004)")
+    target = posters.Target(
+        library="anime", name="Bleach", folder=target.folder, item_id="e" * 32
+    )
+
+    outcome = posters.apply(
+        [target],
+        fetch_json=FakeTmdb({"Bleach": [_entry("Bleach", year="2004")]}),
+        fetch_bytes=lambda url: JPEG,
+        fetch_file=_mirror({("e" * 32, "poster.jpg"): JPEG}),
+        art=(posters.POSTER_NAME, posters.LANDSCAPE_NAME),
+    )[0]
+
+    assert outcome.status == posters.WROTE
+    assert "no image for landscape.jpg" in outcome.detail
+    assert (target.folder / "poster.jpg").is_file()
+    assert not (target.folder / "landscape.jpg").exists()
+
+
+def test_a_tile_whose_optional_art_is_gone_is_kept_not_failed(tmp_path: Path) -> None:
+    """A film has no ``landscape.jpg`` anywhere, and that must not read as a blank
+    tile on every later run: the poster it already holds is the required file."""
+    target = _target(tmp_path, "The Last Attack (2024)")
+    (target.folder / "poster.jpg").write_bytes(JPEG)
+
+    outcome = posters.apply(
+        [target],
+        fetch_json=FakeTmdb(),
+        fetch_bytes=lambda url: JPEG,
+        art=(posters.POSTER_NAME, posters.LANDSCAPE_NAME),
+    )[0]
+
+    assert outcome.status == posters.KEPT
+    assert "no image for landscape.jpg" in outcome.detail
+
+
+def test_a_mirror_root_that_has_gone_away_is_skipped(tmp_path: Path) -> None:
+    live = tmp_path / "live"
+    (live / "aa" / ("a" * 32)).mkdir(parents=True)
+    (live / "aa" / ("a" * 32) / "poster.jpg").write_bytes(JPEG)
+
+    reader = posters.mirror_reader([tmp_path / "expired", live])
+    missing = posters.mirror_reader([tmp_path / "expired"])
+
+    assert reader("a" * 32, "poster.jpg") == JPEG
+    assert missing("a" * 32, "poster.jpg") is None
+    assert missing("", "poster.jpg") is None
+
+
+# -- the sync pass -----------------------------------------------------------
+
+
+def test_a_movie_item_names_its_video_and_is_still_a_tile(tmp_path: Path) -> None:
+    """A Series item's ``Path`` is its folder; a Movie item's is the video file
+    inside it (measured 2026-12-10). Reading the path as the tile silently
+    dropped all five film tiles from the art pass."""
+    root = tmp_path / "Anime"
+    folder = root / "The Last Attack (2024)"
+    folder.mkdir(parents=True)
+    video = folder / "The Last Attack (2024).mkv"
+    video.write_bytes(b"video")
+    item = LibraryItem("f" * 32, "The Last Attack", "Movie", str(video), ())
+
+    found = posters.titles("anime", [item], root)
+
+    assert [target.folder for target in found] == [folder]
+    assert found[0].film is True
+
+
+def test_art_is_skipped_when_it_is_switched_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mediaforge import cli
+
+    library: Fixture = build_library(tmp_path, MF_ART_ENABLED="false", MF_JELLYFIN_API_KEY="k")
+    monkeypatch.setattr(
+        HttpJellyfinClient, "library_items", lambda *a, **k: pytest.fail("no server read")
+    )
+
+    assert cli._art_now(library.settings, None, logging.getLogger("mediaforge.test")) == []
+
+
+def test_the_sync_pass_targets_titles_seasons_and_episodes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One walk of the server's item list covers every kind, so a new episode's
+    thumbnail arrives in the same sync that links it."""
+    from mediaforge import cli
+
+    library: Fixture = build_library(tmp_path, MF_JELLYFIN_API_KEY="k")
+    settings = replace(library.settings, jellyfin_lib_ids={"anime": "a" * 32})
+    tile = settings.library_path("anime") / "Nana (2006)"
+    season = tile / "Season 01"
+    season.mkdir(parents=True)
+    (season / "Nana - S01E01.mkv").write_bytes(b"video")
+
+    items = [
+        LibraryItem("1" * 32, "Nana", "Series", str(tile), ()),
+        LibraryItem(
+            "2" * 32, "Season 01", "Season", str(season), (), index_number=1, series_id="1" * 32
+        ),
+        LibraryItem(
+            "3" * 32, "Nana - S01E01", "Episode", str(season / "Nana - S01E01.mkv"), (),
+            series_id="1" * 32,
+        ),
+    ]
+    monkeypatch.setattr(HttpJellyfinClient, "library_items", lambda self, *a, **k: items)
+    seen: list[str] = []
+
+    def capture(targets, **kwargs):
+        for target in targets:
+            if target.stem:
+                seen.append("episode")
+            elif target.season is not None:
+                seen.append("season")
+            else:
+                seen.append("title")
+        return [posters.Outcome(target, posters.KEPT, "art is already there") for target in targets]
+
+    monkeypatch.setattr(posters, "apply", capture)
+
+    outcomes = cli._art_now(settings, None, logging.getLogger("mediaforge.test"))
+
+    assert seen == ["title", "season", "episode"]
+    assert len(outcomes) == 3
+
+    seen.clear()
+    assert cli._art_now(
+        settings, None, logging.getLogger("mediaforge.test"), libraries={"movies"}
+    ) == []
+    assert seen == [], "a library this run did not touch is never walked"

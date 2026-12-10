@@ -16,7 +16,7 @@ import signal
 import sys
 import threading
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -59,6 +59,7 @@ from .jellyfin_refresh import Refresher
 from .linker import Linker
 from .liveness import LivenessSweeper, SweepResult
 from .logging_setup import configure
+from .naming import derived, films
 from .pipeline import Pipeline, RootOutcome, SyncReport, inspect_sources, plugin_dir
 from .plugin_loader import load_plugins
 from .state import SingleInstanceLock, SqliteStateStore
@@ -284,6 +285,15 @@ def _run_sync(
 
         folds = _complete_folds(settings, store, effective_dry_run)
         lines += _fold_lines(folds, dry_run=effective_dry_run)
+
+        if not effective_dry_run and any(not outcome.unchanged for outcome in report.roots):
+            art = _art_now(settings, store, logger, libraries=report.libraries, only=only)
+            if art:
+                written = sum(1 for outcome in art if outcome.status == posters.WROTE)
+                lines.append(
+                    f"art: {len(art)} item(s) hold their covers in the clone, "
+                    f"{written} written this run"
+                )
 
         refreshed = False
         if not effective_dry_run and not only:
@@ -1266,21 +1276,145 @@ def _anime_library(repo: Path) -> Path | None:
     return Path(configured) if configured else None
 
 
-def _cmd_posters(args: argparse.Namespace) -> int:
-    """Write ``poster.jpg`` beside every title Jellyfin could not resolve, and
-    beside every season tile that has no image.
+def _art_identity(repo: Path) -> dict[str, tuple[str, str]]:
+    """Folder name -> ``(kind, tmdb id)``, from the layout media-forge already ships.
 
-    The target list is the server's own answer - an item whose ``ProviderIds``
-    is empty, and a Season item whose ``ImageTags`` carries no ``Primary`` - so a
-    library where everything resolves is reported and nothing is fetched. TMDB is
-    the only network call; ``--dry-run`` resolves and names the title it would
-    use, and writes nothing. A folder that already holds a poster is ``kept``:
-    only ``--refresh`` rewrites one.
+    A derived record names its show; a film record names its film. Both live in
+    ``plugins/anime_derived.json``, so a folder in either is identified without a
+    name search - which is the only way a derived title (an arc, a part, a film
+    inside the tv library) is found at all.
+    """
+    document = repo / "plugins" / "anime_derived.json"
+    identity: dict[str, tuple[str, str]] = {}
+    try:
+        for record in derived.load(document).values():
+            identity[record.folder.casefold()] = ("tv", str(record.tmdb))
+        for folder, record in films.load(document).items():
+            identity[folder.casefold()] = ("movie", str(record.tmdb))
+    except (derived.DerivedError, films.FilmsError) as exc:
+        print(f"warning: {exc}; falling back to a TMDB name search", file=sys.stderr)
+    return identity
+
+
+def _art_targets(
+    settings,
+    client: HttpJellyfinClient,
+    libraries: Iterable[str],
+    *,
+    skip: Iterable[str] = (),
+) -> list[posters.Target]:
+    """Every title, season and episode Jellyfin holds in the clone libraries."""
+    identity = _art_identity(settings.repo_root)
+    wanted = set(skip)
+    found: list[posters.Target] = []
+    for library in libraries:
+        library_id = settings.jellyfin_lib_ids.get(library, "").strip()
+        if not library_id:
+            continue
+        items = client.library_items(library_id, kinds="Series,Movie,Season,Episode")
+        root = settings.library_path(library)
+        if "titles" not in wanted:
+            found.extend(posters.titles(library, items, root, identity))
+        if "seasons" not in wanted:
+            found.extend(posters.seasons(library, items, root, identity))
+        if "episodes" not in wanted:
+            found.extend(posters.episodes(library, items, root))
+    return found
+
+
+def _art_apply(
+    settings,
+    targets: list[posters.Target],
+    *,
+    mirrors: tuple[Path, ...],
+    refresh: bool,
+    dry_run: bool,
+) -> list[posters.Outcome]:
+    api_key = anime_map.tmdb_api_key(settings.repo_root)
+    offline = anime_map.is_offline(settings.repo_root)
+    usable = api_key and not offline
+    return posters.apply(
+        targets,
+        fetch_json=posters.tmdb_client(api_key, settings.jellyfin_timeout_s) if usable else None,
+        fetch_bytes=posters.fetch_image if usable else None,
+        fetch_file=posters.mirror_reader(mirrors),
+        refresh=refresh,
+        dry_run=dry_run,
+        art=posters.TITLE_ART,
+    )
+
+
+def _art_now(
+    settings,
+    store,
+    logger,
+    *,
+    libraries: Iterable[str] | None = None,
+    only: str | None = None,
+) -> list[posters.Outcome]:
+    """Give the clone its art after a sync has finished writing the tree.
+
+    Only the libraries this run actually touched are walked - a sync that wrote
+    nothing asks for nothing - so a new title reaches the library with its covers
+    in the same pass, while an idle sync costs no extra request. Each file is
+    kept by name, so even then the cost is one ``stat`` per file. Never raises: a
+    missing key or an unreachable server must not fail a sync.
+    """
+    if not settings.art_enabled:
+        return []
+    if not settings.jellyfin_api_key:
+        logger.info("art: skipped, MF_JELLYFIN_API_KEY is empty")
+        return []
+    allowed = set(libraries) if libraries is not None else set(LIBRARIES)
+    wanted = [
+        lib
+        for lib in LIBRARIES
+        if lib in allowed and settings.jellyfin_lib_ids.get(lib, "").strip()
+    ]
+    if not wanted:
+        return []
+    client = HttpJellyfinClient(
+        settings.jellyfin_url, settings.jellyfin_api_key, settings.jellyfin_timeout_s
+    )
+    try:
+        targets = _art_targets(settings, client, wanted)
+    except JellyfinError as exc:
+        logger.warning("art: cannot read the item list: %s", exc)
+        return []
+    if only:
+        needle = str(only).casefold()
+        targets = [
+            target
+            for target in targets
+            if needle in target.name.casefold() or needle in target.folder.name.casefold()
+        ]
+    if not targets:
+        return []
+    outcomes = _art_apply(
+        settings, targets, mirrors=settings.art_mirrors, refresh=False, dry_run=False
+    )
+    missing = sum(
+        1 for outcome in outcomes if outcome.status in (posters.NO_ART, posters.NO_MATCH)
+    )
+    if missing:
+        logger.info("art: %d target(s) have no image to give them", missing)
+    return outcomes
+
+
+def _cmd_posters(args: argparse.Namespace) -> int:
+    """Write the image files Jellyfin reads from the clone, for every item it holds.
+
+    The target list is the server's own item list, not a guess: every Series and
+    Movie tile, every Season folder and every episode file under the libraries
+    named. Each file is looked for in a mirror first - a copy of Jellyfin's own
+    ``metadata/library`` tree, which is where the bytes it used to serve live -
+    and only what the mirror does not hold is asked of TMDB. A folder that
+    already holds a file is ``kept``: only ``--refresh`` rewrites one.
     """
     settings = _load(args)
     if not settings.jellyfin_api_key:
         print(
-            "MF_JELLYFIN_API_KEY is empty: the unresolved titles are read from Jellyfin",
+            "MF_JELLYFIN_API_KEY is empty: the item list is read from Jellyfin",
             file=sys.stderr,
         )
         return EXIT_CONFIG
@@ -1295,24 +1429,18 @@ def _cmd_posters(args: argparse.Namespace) -> int:
         )
         return EXIT_CONFIG
     wanted = [args.library] if args.library else list(LIBRARIES)
-
-    targets: list[posters.Target] = []
+    wired = [lib for lib in wanted if settings.jellyfin_lib_ids.get(lib, "").strip()]
     for library in wanted:
-        library_id = settings.jellyfin_lib_ids.get(library, "").strip()
-        if not library_id:
+        if library not in wired:
             print(
                 f"warning: MF_JELLYFIN_LIB_{library.upper()} is empty, skipping {library}",
                 file=sys.stderr,
             )
-            continue
-        try:
-            items = client.library_items(library_id, kinds="Series,Movie,Season")
-        except JellyfinError as exc:
-            print(f"cannot read the {library} item list: {exc}", file=sys.stderr)
-            return EXIT_UNREACHABLE
-        root = settings.library_path(library)
-        targets.extend(posters.targets(library, items, root))
-        targets.extend(posters.season_targets(library, items, root))
+    try:
+        targets = _art_targets(settings, client, wired, skip=args.skip)
+    except JellyfinError as exc:
+        print(f"cannot read the item list: {exc}", file=sys.stderr)
+        return EXIT_UNREACHABLE
 
     if args.only:
         needle = str(args.only).casefold()
@@ -1326,26 +1454,21 @@ def _cmd_posters(args: argparse.Namespace) -> int:
         _emit(
             args,
             {"targets": 0, "outcomes": [], "ok": True},
-            ["posters      nothing to do: every title resolves and every season has an image"],
+            ["posters      nothing to do: no title, season or episode is wired"],
         )
         return EXIT_OK
 
-    api_key = anime_map.tmdb_api_key(settings.repo_root)
-    if not api_key:
+    if not anime_map.tmdb_api_key(settings.repo_root):
         print(
-            "MF_TMDB_API_KEY is empty: create a TMDB API key "
-            "(https://www.themoviedb.org/settings/api) and put it in .env",
+            "warning: MF_TMDB_API_KEY is empty: only the mirror can answer",
             file=sys.stderr,
         )
-        return EXIT_CONFIG
-    if anime_map.is_offline(settings.repo_root):
-        print("MF_OFFLINE is set: refusing to fetch from TMDB", file=sys.stderr)
-        return EXIT_CONFIG
 
-    outcomes = posters.apply(
+    mirrors = tuple(Path(path) for path in args.mirror) + settings.art_mirrors
+    outcomes = _art_apply(
+        settings,
         targets,
-        fetch_json=posters.tmdb_client(api_key, settings.jellyfin_timeout_s),
-        fetch_bytes=posters.fetch_image,
+        mirrors=mirrors,
         refresh=args.refresh,
         dry_run=args.dry_run,
     )
@@ -1358,23 +1481,30 @@ def _cmd_posters(args: argparse.Namespace) -> int:
         posters.FAILED,
     )
     counts = Counter(outcome.status for outcome in outcomes)
+    sources = Counter(source for outcome in outcomes for _name, source in outcome.files)
     summary = "posters      " + ", ".join(
         f"{counts[status]} {status}" for status in order if counts[status]
     )
+    if sources:
+        detail = ", ".join(f"{count} from {source}" for source, count in sources.items())
+        summary += f"  ({detail})"
     if args.dry_run:
         summary += "  (dry run: nothing written)"
     lines: list[str] = []
     for outcome in outcomes:
         target = outcome.target
         where = target.folder.name
-        if target.season is not None:
+        if target.season is not None or target.stem:
             where = f"{target.folder.parent.name}/{target.folder.name}"
+        if target.stem:
+            where = f"{where}/{target.stem}"
         lines.append(f"poster  {outcome.status:<12} {target.library}/{where}  {outcome.detail}")
     bad = (posters.NO_MATCH, posters.NO_ART, posters.FAILED)
     _emit(
         args,
         {
             "targets": len(targets),
+            "sources": dict(sources),
             "outcomes": [
                 {
                     "library": outcome.target.library,
@@ -1382,6 +1512,7 @@ def _cmd_posters(args: argparse.Namespace) -> int:
                     "folder": str(outcome.target.folder),
                     "status": outcome.status,
                     "detail": outcome.detail,
+                    "files": [{"name": name, "source": source} for name, source in outcome.files],
                 }
                 for outcome in outcomes
             ],
@@ -1390,6 +1521,7 @@ def _cmd_posters(args: argparse.Namespace) -> int:
         [*lines, "", summary],
     )
     return EXIT_PROBLEMS if any(outcome.status in bad for outcome in outcomes) else EXIT_OK
+
 
 
 # ── parser ───────────────────────────────────────────────────────────────────
@@ -1595,16 +1727,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     posters_cmd = sub.add_parser(
         "posters",
-        help="write poster.jpg beside every title Jellyfin could not resolve",
+        help="write the art Jellyfin reads from the clone: poster, backdrop, logo, thumbs",
     )
     common(posters_cmd, sources=False)
     posters_cmd.add_argument(
         "--dry-run",
         action="store_true",
-        help="resolve and name the title it would use, write nothing",
+        help="resolve and name what it would write, write nothing",
     )
     posters_cmd.add_argument(
-        "--refresh", action="store_true", help="rewrite a poster that is already there"
+        "--refresh", action="store_true", help="rewrite a file that is already there"
     )
     posters_cmd.add_argument(
         "--library",
@@ -1616,7 +1748,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--only",
         default=None,
         metavar="TITLE",
-        help="only titles whose name or folder contains this text",
+        help="only targets whose name or folder contains this text",
+    )
+    posters_cmd.add_argument(
+        "--skip",
+        action="append",
+        default=[],
+        choices=("titles", "seasons", "episodes"),
+        help="leave one kind of target alone (repeatable)",
+    )
+    posters_cmd.add_argument(
+        "--mirror",
+        action="append",
+        default=[],
+        metavar="DIR",
+        help="a copy of Jellyfin's metadata/library to restore from (repeatable)",
     )
     posters_cmd.set_defaults(func=_cmd_posters)
 

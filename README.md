@@ -95,7 +95,7 @@ nothing says `unchanged` and touches neither the disk nor the database.
 | `mediaforge status` | state, libraries, last run |
 | `mediaforge verify` | prove the clone tree matches the database |
 | `mediaforge jellyfin-check` | print Jellyfin's library ids, every location of each, and any listed path that no longer resolves |
-| `mediaforge posters` | write `poster.jpg` beside every title Jellyfin could not resolve, and beside every season tile that has no image (`--dry-run`, `--refresh`, `--library`, `--only`) |
+| `mediaforge posters` | write the art Jellyfin reads from the clone - `poster.jpg`, `backdrop.jpg`, `logo.png`, `landscape.jpg` per title, `poster.jpg` per season, `<video>-thumb.jpg` per episode - from a mirror of Jellyfin's own metadata first, TMDB only for what it lacks (`--dry-run`, `--refresh`, `--library`, `--only`, `--skip`, `--mirror`) |
 
 Exit codes: `0` ok, `1` problems (see the reported rows), `2` config, `3`
 Jellyfin unreachable, `4` another instance holds the lock.
@@ -119,7 +119,7 @@ printed; the list is an observation and does not change the exit code, so
 skipping it can never turn a failing check into a passing one. Both passes are
 report-only: they never delete anything and never ask Jellyfin to scan or refresh.
 
-### What `posters` writes
+### What `posters` writes, and why it is the clone
 
 Jellyfin searches TMDB with the folder's own name, so a folder that is an arc, a
 part or a film in a tv library - `Attack on Titan - The Final Season`,
@@ -130,22 +130,82 @@ empty `ProviderIds` for exactly that reason, and every one of them had a
 `poster.jpg` beside it that a human had put there (2026-12-08 22:56), which is
 why the library looked healthy and why a rebuild would have blanked them again.
 
-`posters` makes that reproducible. The target set is the server's answer, never a
-guess from a name: an item whose `ProviderIds` is empty. For each one it walks a
-query ladder - the full folder name, each shorter ` - ` prefix, then those with a
-trailing number or `arc`/`part`/`movie`/`final`/`series`/`season` dropped - and
-scores every TMDB result on its own title fields, so `Haikyu!! 4 Part 2` lands on
-the series and `Haikyu!! Movie - The Dumpster Battle` lands on the film. A result
-has to cover at least half the query and either half its own name or start with
-those words in order; a folder that already holds a poster is `kept`, and only
-`--refresh` rewrites one. A title TMDB has no art for is reported `no-art` and
-nothing is written.
+**An image Jellyfin fetched lives in server state and dies with the item.** Every
+image the server holds is a row in `BaseItemImageInfos` naming a file under its
+own `metadata/library`, and deleting a library's items cascades both away -
+measured 2026-12-10: the Anime library's 5 158 items went to **0** image rows
+when its stale `CollectionFolder` was deleted to make it mixed, while the Movies
+and Shows libraries, never rebuilt, kept 328 and 818. A file the clone holds is
+served from the clone instead and is re-adopted by any later scan. That is the
+whole reason this writes files and not metadata, and the names are the ones
+Jellyfin's local provider reads (measured on 12.4, 2026-12-10):
 
-A season tile is a second target, measured the same day: 18 of the 71 anime
-`Season` items had no image, 0 of the Shows library's 52. Its art must be that
-season's own, so the show is resolved first - the server's stored TMDB id when the
-parent carries one, the query ladder otherwise, restricted to `tv` results so a
-film sharing the folder's name cannot answer - and then one season of it is
+| where | file | becomes |
+|---|---|---|
+| `<title>\` | `poster.jpg` | Primary |
+| `<title>\` | `backdrop.jpg` | Backdrop |
+| `<title>\` | `logo.png` | Logo |
+| `<title>\` | `landscape.jpg` | Thumb |
+| `Season NN\` | `poster.jpg` | the season's Primary |
+| `Season NN\` | `<video stem>-thumb.jpg` | that episode's Primary |
+
+The target set is the server's own item list - every Series and Movie tile, every
+Season folder and every episode file under the libraries named - so a new episode
+gets its thumbnail from the same sync that links it. A title's TMDB id is taken
+from `plugins/anime_derived.json` (`entries[].tmdb` for a series, `films[]` for a
+film) when media-forge already knows it, and only a folder absent from that
+document falls back to the query ladder: the full folder name, each shorter
+` - ` prefix, then those with a trailing number or
+`arc`/`part`/`movie`/`final`/`series`/`season` dropped, scored on TMDB's own title
+fields. A result has to cover at least half the query and either half its own
+name or start with those words in order; a folder that already holds a file is
+`kept`, and only `--refresh` rewrites one. A file TMDB has no art for is reported
+`no-art` and nothing is written.
+
+**The mirror is read first.** `MF_ART_MIRROR` names copies of Jellyfin's own
+`metadata/library` tree (a volume shadow copy is one), keyed by the same
+path-derived item id the re-created library uses: it holds the exact bytes the
+tile used to show, costs no quota and cannot drift from what the library looked
+like. Measured 2026-12-10 against shadow copy 5 (01:52) and the 5 223 current
+anime item ids: **27/27** series tiles with poster, backdrop, landscape and logo;
+**64/65** seasons; **4 662/5 126** episodes; **0/5** films (a film the mirror
+never held, since the Anime library's five film tiles were created after the
+snapshot). TMDB is asked only for what is left, and it can supply the poster, the
+backdrop and a logo; `landscape.jpg` is a 16:9 crop TMDB does not offer as an
+asset, so it comes from the mirror or not at all. One detail of that tree decides
+the lookup: it stores **every** item's Primary as `poster.jpg` whatever the kind,
+so an episode is read under that name and written under the clone's
+`<stem>-thumb.jpg`; asking the mirror for the clone's name finds nothing
+(measured: the first run restored 166 files and reported 5 125 `no-art`, every
+episode among them, before the mapping was added). The download asks
+`image.tmdb.org` for `image/jpeg` (and `image/png` for a logo) on purpose: the
+same URL answers WebP when the request advertises it (measured 2026-12-09: 240123
+bytes JPEG against 179368 bytes RIFF), and a WebP payload under a `.jpg` name is
+not something to hand to Jellyfin, so a non-matching answer is refused rather
+than saved.
+
+**Run against the real tree on 2026-12-10**, the pass wrote **4 850 image files**
+into `D:\Media\Jellyfin\Anime`: 32 title posters, 32 backdrops, 32 logos, 27
+landscapes, 65 season posters and 4 662 episode thumbnails. Of those, the shadow
+supplied all but **15** (the five films' poster, backdrop and logo - no snapshot
+holds them, since the film tiles are newer) and **1** season's poster: Fairy
+Tail: 100 Years Quest's `Specials`, the only season folder the shadow lacks, which
+TMDB answered. The library then reads them all: one image refresh of the library
+entry produced **4 850** `BaseItemImageInfos` rows whose `Path` is the clone file
+- 4 759 Primary (32 titles + 65 seasons + 4 662 episodes), 32 Backdrop, 32 Logo
+and 27 Thumb - and the API reports a Primary on 27/27 Series, 5/5 Movie, 65/65
+Season and 4 663/5 126 Episode items (4 662 thumbnails plus one episode still
+carrying an older server-side row). The 463 episodes left blank have no image in
+the snapshot and no usable still on TMDB (measured earlier: none for this era,
+and the four largest gaps have no derived record to map a TMDb season onto, so a
+guess would be a wrong picture). A second run wrote nothing (`4 759 kept`,
+`0 wrote`), `plan` still shows the same operations and **0 prunes**, and `verify`
+stays at 5 915 of 5 917 with only the two pre-existing `Blade` rows.
+
+A season's own art is a narrower problem (measured 2026-12-09: 18 of the 71 anime
+`Season` items had no image, 0 of the Shows library's 52). It must be that
+season's art, so the show is resolved first - the stored TMDB id when the parent
+carries one, media-forge's document otherwise - and then one season of it is
 chosen, in an order that refuses to guess: the season TMDB *names* after the
 folder's distinctive words (`Mugen Train Arc` against `Entertainment District
 Arc`, both 2021), else the number the folder claims (`Haikyu!! 4 Part 2` is
@@ -155,17 +215,21 @@ at all: both are `no-art`, never the show's own poster under a season. 9 of thos
 18 were filled on 2026-12-09 and the other 9 stay blank for exactly that reason -
 a wrong season's art is worse than a blank tile. Jellyfin reads
 `Season NN/poster.jpg` like any folder image but only on an image refresh or
-scan, which this command does not trigger.
+scan.
 
-It is deliberately a separate command, not part of `sync`: the pipeline stays
-offline and deterministic, and this is the one path that needs `MF_TMDB_API_KEY`
-besides `anime-seasons --refresh`. Nothing is ever written outside the clone
-library - a title folder that is itself a link to another volume is refused, so
-the physical tree stays as the downloader wrote it. The download asks
-`image.tmdb.org` for `image/jpeg` on purpose: the same URL answers WebP when the
-request advertises it (measured 2026-12-09: 240123 bytes JPEG against 179368
-bytes RIFF), and a WebP payload under a `.jpg` name is not something to hand to
-Jellyfin, so a non-JPEG answer is refused rather than saved.
+**It is part of a sync** (`MF_ART_ENABLED`, on by default) when
+`MF_JELLYFIN_API_KEY` is set: the pass runs after the tree is written and before
+the refresh request, so a new title reaches the library with its covers in the
+same pass. The one thing it needs beyond the tree is the item *ids*, which only
+the server has, and a mirror is keyed by exactly those. A second run writes
+nothing - each name is kept if it is on disk, so the common case is one `stat`
+per file. `mediaforge posters` is the same pass on its own, with `--dry-run`,
+`--refresh`, `--library`, `--only`, `--skip titles|seasons|episodes` and
+`--mirror DIR` (repeatable). Nothing is ever written outside the clone library -
+a title folder that is itself a link to another volume is refused, so the
+physical tree stays as the downloader wrote it - and art never counts as content
+when the planner decides a folder is empty, so a fully vacated tile still goes
+away with its covers.
 
 ## Configuration
 

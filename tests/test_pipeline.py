@@ -7,7 +7,7 @@ import os
 from dataclasses import replace
 from pathlib import Path, PurePath
 
-from mediaforge import fsutil
+from mediaforge import fsutil, planner
 from mediaforge.config import load_settings
 from mediaforge.linker import Linker
 from mediaforge.models import MediaFile, PlannedItem, ScanResult, TargetPath
@@ -106,6 +106,34 @@ def test_a_whole_deleted_title_removes_its_clone_directories(pipeline, library: 
     pipe.sync(trigger="prune")
     assert not (library.clone / "Anime" / "Inazuma Eleven (2008)").exists()
     assert [row for row in store.iter_links() if "Inazuma" in row.target_path] == []
+
+
+def test_a_vacated_tile_takes_its_covers_with_it(pipeline, library: Fixture) -> None:
+    """Art is not content: a tile holding only covers is still an empty tile.
+
+    The four names must all be in ``FOLDER_ART``. A tile that lost its last
+    episode but kept ``backdrop.jpg`` would otherwise survive every sweep as a
+    ghost, since nothing but the dir prune removes a folder.
+    """
+    pipe, store = pipeline
+    pipe.sync(trigger="first")
+    tile = library.clone / "Anime" / "Inazuma Eleven (2008)"
+    season = tile / "Season 01"
+    for name in planner.FOLDER_ART:
+        (tile / name).write_bytes(b"art")
+    (season / "poster.jpg").write_bytes(b"art")
+
+    pipe.sync(trigger="keeps")
+    assert all((tile / name).is_file() for name in planner.FOLDER_ART), "a live tile keeps its art"
+    assert (season / "poster.jpg").is_file()
+
+    source_dir = library.source("anime") / ANIME_INAZUMA
+    for path in source_dir.iterdir():
+        path.unlink()
+    source_dir.rmdir()
+
+    pipe.sync(trigger="prune")
+    assert not tile.exists(), "a tile holding only its covers is still empty"
 
 
 def test_replacing_a_source_file_keeps_the_clone_pointing_at_it(pipeline, library: Fixture) -> None:

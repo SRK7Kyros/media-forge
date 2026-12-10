@@ -17,7 +17,7 @@ from . import fsutil, nfo
 from .config import Settings
 from .linker import Linker
 from .models import Op
-from .planner import PlanReport
+from .planner import FOLDER_FILES, PlanReport
 from .state import LinkRecord, SqliteStateStore
 
 WRITE_KINDS = frozenset({"LINK_CREATE", "LINK_REPOINT", "LINK_ADOPT"})
@@ -79,6 +79,8 @@ class Reconciler:
             if not self.dry_run:
                 self.store.log_attempt(run_id, op, "ok", detail, int(self.clock()))
             library = op.detail_dict().get("library")
+            if library is None and op.kind == "DIR_PRUNE":
+                library = self._library_of(op.target_path)
             if library and op.kind != "SKIP":
                 result.libraries.add(library)
 
@@ -208,6 +210,19 @@ class Reconciler:
     def _prune_empty(self, result: RunResult) -> None:
         prune_empty_library_dirs(self.settings, result.libraries)
 
+    def _library_of(self, path: str) -> str | None:
+        """Which library a path sits in, by the clone tree's own folder names.
+
+        A directory prune carries no ``library`` detail, so without this a run
+        that only has directories left to remove never reaches the sweep that
+        can remove them.
+        """
+        target = Path(path)
+        for library, dirname in self.settings.library_dirs.items():
+            if fsutil.is_within(target, self.settings.clone_root / dirname):
+                return library
+        return None
+
 
 def prune_empty_library_dirs(settings: Settings, libraries: set[str]) -> list[Path]:
     """Remove library directories that no longer hold anything.
@@ -215,6 +230,11 @@ def prune_empty_library_dirs(settings: Settings, libraries: set[str]) -> list[Pa
     A second sweep after the plan, because a directory can empty out only after
     its own DIR_PRUNE has run. The liveness sweeper reuses it, so a prune outside
     a sync run leaves no hollow ``Season 01`` folders behind either.
+
+    A folder holding only what this tool writes - its folder NFOs and its
+    ``poster.jpg`` - counts as empty and goes with them. Leaving the art behind
+    leaves a series tile with zero episodes in the library, which is exactly the
+    ghost a fold produces when the part tile had been given a poster.
     """
     removed: list[Path] = []
     for library in sorted(libraries):
@@ -231,6 +251,29 @@ def prune_empty_library_dirs(settings: Settings, libraries: set[str]) -> list[Pa
             if Path(dirpath) != root:
                 candidates.append(Path(dirpath))
         for directory in sorted(candidates, key=lambda path: -len(path.parts)):
-            if fsutil.remove_empty_dir(directory):
+            if _remove_own_folder(directory):
                 removed.append(directory)
     return removed
+
+
+def _remove_own_folder(directory: Path) -> bool:
+    """Remove ``directory`` only when nothing but this tool's files is inside.
+
+    An episode link, a subtitle, a stray image or any subdirectory keeps the
+    folder where it is. A directory link is reported as a directory here and is
+    never touched, so a junction's target cannot be read as its contents.
+    """
+    try:
+        children = list(directory.iterdir())
+    except OSError:
+        return False
+    if any(child.is_dir() for child in children):
+        return False
+    if any(child.name not in FOLDER_FILES for child in children):
+        return False
+    for child in children:
+        try:
+            child.unlink()
+        except OSError:
+            return False
+    return fsutil.remove_empty_dir(directory)

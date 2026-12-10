@@ -240,3 +240,50 @@ Two things this cost, both worth knowing before anyone repeats it:
   database is dashed now (13 458 / 2 263 / 10 537) and the 313 rows match the snapshot one
   for one. Normalise the id on both sides before believing a count, and never act on a
   count taken mid-rebuild.
+
+
+## Artwork: why the covers have to live in the clone (2026-12-10)
+
+The conversion above deleted the stale `CollectionFolder` item, and that delete took the
+library's **artwork with it**: every image Jellyfin holds is a row in `BaseItemImageInfos`
+naming a file under its own `metadata/library`, and the row cascades with the item. Measured
+the same evening: the Anime library's 5 158 items went to **0** image rows while the Movies
+and Shows libraries, never rebuilt, kept 328 and 818 (6 921 rows in total). `ImageTags` was
+empty on all 5 223 remaining items, so every tile in the library was blank.
+
+The repair is not a provider refresh - the library deliberately runs
+`EnableInternetProviders=false` and `MetadataSavers=[]` - and it cannot be server-side state
+either, because a future rebuild would take it away again. It is a **file in the clone**:
+Jellyfin's local provider reads one, serves it, re-adopts it on any scan, and no delete of an
+item can cascade a file away. The names (measured on 12.4, not guessed - each one became the
+`BaseItemImageInfos` row pointing at the clone path):
+
+| where | file | `ImageType` |
+|---|---|---|
+| `<title>\` | `poster.jpg` | Primary (0) |
+| `<title>\` | `backdrop.jpg` | Backdrop (2) |
+| `<title>\` | `logo.png` | Logo (4) |
+| `<title>\` | `landscape.jpg` | Thumb (5) |
+| `Season NN\` | `poster.jpg` | season Primary |
+| `Season NN\` | `<video stem>-thumb.jpg` | that episode's Primary |
+
+`mediaforge posters` writes them (and `sync` runs the same pass, `MF_ART_ENABLED`), from a
+**mirror** of Jellyfin's own `metadata/library` first - a volume shadow copy is one, keyed by
+the same path-derived item id, so it holds the exact image the tile used to show and costs no
+quota - and TMDB only for what it does not. One detail of that tree decides the lookup: it
+stores every item's Primary as `poster.jpg` whatever the kind, so an episode's folder holds
+`poster.jpg` and the clone needs it under `<video stem>-thumb.jpg`; asking the mirror for the
+clone's name finds nothing (measured: the first run restored 166 files and reported 5 125
+`no-art`, all of them episodes, before the mapping was added).
+
+End state on 2026-12-10, after the library's image refresh: **4 850 files** under
+`D:\Media\Jellyfin\Anime` and **4 850** `BaseItemImageInfos` rows naming them, 32/32 titles
+with a poster, 65/65 seasons with their own, 4 662/5 126 episode thumbnails; 15 of the files
+are TMDB's (the five films, which no snapshot holds, and no `landscape.jpg` exists for them
+anywhere) and one season poster is TMDB's (Fairy Tail: 100 Years Quest's `Specials`, the only
+season folder the shadow lacks). A second run writes nothing, and `plan` after it shows no
+prune: art is never content.
+
+Why the pass writes to the clone and not to Jellyfin's metadata folder: the clone is the tool's
+own tree (nothing outside it is written), it is what a rebuild recreates from, and a file there
+survives both the item and the library.

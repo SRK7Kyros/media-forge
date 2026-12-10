@@ -49,7 +49,7 @@ the source in place. **Never call, restore or re-implement that tool.**
 | `mediaforge/daemon.py` | the loop: decides *when*, spawns `mediaforge sync`/`sweep` children |
 | `mediaforge/liveness.py` | prunes entries whose source is gone, on its own clock |
 | `mediaforge/jellyfin_audit.py` | Jellyfin's location list vs the clone root, and paths that no longer resolve |
-| `mediaforge/posters.py` | `posters`: TMDB → `poster.jpg` beside a title Jellyfin could not resolve, or a season tile with no image |
+| `mediaforge/posters.py` | `posters`: the art Jellyfin reads from the clone (title, season and episode files), from a metadata mirror first and TMDB only for what the mirror lacks |
 | `mediaforge/state.py` | SQLite: provenance, NFO hashes, run journal, lock |
 | `mediaforge/naming/seasons.py` | absolute episode numbers → a provider's season layout |
 | `mediaforge/naming/derived.py` | a folder's season/episode numbers from its derived record, never from its name (`docs/derived-layouts.md`) |
@@ -171,6 +171,18 @@ the source in place. **Never call, restore or re-implement that tool.**
   symbolic links, so a Linux runner would prove nothing about the contract.
 
 ## Traps measured on this host (do not re-learn them)
+
+- **Artwork must be a file in the clone, because Jellyfin's images cascade with the item.**
+  Every image the server holds is a `BaseItemImageInfos` row naming a file under its own
+  `metadata/library`; deleting an item's `CollectionFolder` deleted all of it (2026-12-10: the
+  Anime library's 5 158 items → 0 image rows while the untouched Movies/Shows libraries kept
+  328/818). A file in the clone is served from there and re-adopted by any scan.
+  `mediaforge posters` (and `sync`, under `MF_ART_ENABLED`) writes `poster.jpg`, `backdrop.jpg`,
+  `logo.png`, `landscape.jpg` per title, `poster.jpg` per season and `<video stem>-thumb.jpg`
+  per episode, preferring a mirror of `metadata/library` (`MF_ART_MIRROR`, a shadow copy) over
+  TMDb; `landscape.jpg` exists only in the mirror. **The mirror stores every item's Primary as
+  `poster.jpg` whatever the kind**, so an episode is read under that name and written under
+  the clone's. The cascade, the names and the measurements: `docs/anime-mixed-library.md`.
 
 - **Jellyfin's `DisplayOrder` is sticky and an NFO cannot clear it.**
   `MetadataService.MergeDisplayOrder` only assigns when the *source* value is

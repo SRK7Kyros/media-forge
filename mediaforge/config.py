@@ -74,6 +74,8 @@ class Settings:
     jellyfin_debounce_s: float
     jellyfin_timeout_s: float
     jellyfin_lib_ids: dict[str, str]
+    art_enabled: bool
+    art_mirrors: tuple[Path, ...]
     raw: dict[str, str]
 
     def library_path(self, library: str) -> Path:
@@ -297,6 +299,12 @@ def load_settings(repo: Path | None = None, environ: Mapping[str, str] | None = 
             lib: _get(env, f"MF_JELLYFIN_LIB_{lib.upper()}", "").strip()
             for lib in LIBRARIES
         },
+        art_enabled=_bool(env, "MF_ART_ENABLED", True),
+        art_mirrors=tuple(
+            Path(os.path.abspath(part.strip()))
+            for part in _get(env, "MF_ART_MIRROR", "").split(";")
+            if part.strip()
+        ),
         raw=env,
     )
 

@@ -381,3 +381,36 @@ def test_a_directory_link_inside_the_clone_tree_is_never_removed(
     assert link not in removed
     assert os.path.lexists(link)
     assert (external / "keep.mkv").is_file()
+
+
+def test_a_folder_holding_only_this_tools_own_files_is_removed(library: Fixture) -> None:
+    """The ghost a fold leaves: art and NFOs, no episodes, so Jellyfin keeps a tile.
+
+    ``rmdir`` refuses the folder because it is not empty, and the sweep used to
+    stop there - a series with zero episodes stayed in the library for good.
+    """
+    title = library.clone / "Anime" / "Haikyu!! 4 Part 2 (2020)"
+    season = title / "Season 01"
+    write(title / "tvshow.nfo", b"<tvshow/>")
+    write(title / "poster.jpg", b"jpeg")
+    write(season / "season.nfo", b"<season/>")
+    write(season / "poster.jpg", b"jpeg")
+
+    removed = prune_empty_library_dirs(library.settings, {"anime"})
+
+    assert title in removed
+    assert not title.exists()
+    assert removed == [season, title]
+
+
+def test_one_foreign_file_keeps_the_folder(library: Fixture) -> None:
+    title = library.clone / "Anime" / "Haikyu!! 4 Part 2 (2020)"
+    write(title / "tvshow.nfo", b"<tvshow/>")
+    write(title / "poster.jpg", b"jpeg")
+    write(title / "Haikyu!! 4 Part 2 (2020) - S01E01.srt", b"1\n00:00:01,000 --> 00:00:02,000\n")
+
+    removed = prune_empty_library_dirs(library.settings, {"anime"})
+
+    assert removed == []
+    assert (title / "poster.jpg").is_file()
+    assert (title / "tvshow.nfo").is_file()

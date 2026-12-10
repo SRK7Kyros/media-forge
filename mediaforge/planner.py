@@ -33,6 +33,14 @@ FOLDER_NFOS = ("movie.nfo", "tvshow.nfo", "season.nfo")
 #: a series folder ``tvshow.nfo``, and a tile holding both is read by whichever
 #: of them a mixed library prefers (measured 2026-12-10, ``docs/anime-mixed-library.md``).
 TILE_NFOS = ("movie.nfo", "tvshow.nfo")
+#: Art this tool writes into a folder it owns. It draws a tile, so it never
+#: counts as content: a folder holding only FOLDER_NFOS and these is empty. The
+#: names are the ones Jellyfin's local provider reads (``mediaforge/posters.py``
+#: writes them), and every one of them has to be listed here - a tile that lost
+#: its episodes but kept its backup art would otherwise stay a ghost, and the
+#: sweep that empties it is the only thing that removes it.
+FOLDER_ART = ("poster.jpg", "backdrop.jpg", "logo.png", "landscape.jpg")
+FOLDER_FILES = FOLDER_NFOS + FOLDER_ART
 
 
 @dataclass(slots=True)
@@ -417,7 +425,7 @@ class Planner:
                 return
             if key in planned_dirs:
                 return  # this folder still receives links
-            for name in FOLDER_NFOS:
+            for name in FOLDER_FILES:
                 sibling = current / name
                 sibling_key = fsutil.normalise(sibling)
                 if sibling_key in planned_nfos or not fsutil.exists(sibling):
@@ -479,8 +487,9 @@ class Planner:
         lives in *now*, so a season whose last episode moved is never walked
         again: its ``season.nfo`` survives, Jellyfin lists an empty season
         beside the real one, and the directory can never be pruned because it
-        is not empty. Only a folder holding nothing but that file is touched -
-        a stray subtitle or poster keeps the whole season where it is.
+        is not empty. Only a folder holding nothing but that file and this
+        tool's own art is touched - a stray subtitle keeps the season where it
+        is, and a poster does not, because the poster is ours.
         """
         titles: dict[str, str] = {}
         for item in items:
@@ -504,11 +513,31 @@ class Planner:
                 if marker_key in written_nfos or not fsutil.is_file(marker):
                     continue
                 try:
-                    leftovers = [e for e in season.iterdir() if e.name != "season.nfo"]
+                    leftovers = [
+                        entry
+                        for entry in season.iterdir()
+                        if entry.name != "season.nfo" and entry.name not in FOLDER_ART
+                    ]
                 except OSError:
                     continue
                 if leftovers:
                     continue
+                for name in FOLDER_ART:
+                    art = season / name
+                    if not fsutil.is_file(art):
+                        continue
+                    ops.append(
+                        Op(
+                            "FILE_PRUNE",
+                            fsutil.normalise(art),
+                            None,
+                            (
+                                ("reason", "season emptied"),
+                                ("expected_ino", ""),
+                                ("library", library),
+                            ),
+                        )
+                    )
                 ops.append(
                     Op(
                         "FILE_PRUNE",
