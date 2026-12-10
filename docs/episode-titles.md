@@ -109,7 +109,7 @@ tree the day it landed:
 |---|---|
 | `Bleach (2004)` | TMDB lists ordinary seasons [1, 2]; the provider's labels number one and the folder does not say which |
 | `Dragon Ball Z (1989)` | TMDB lists ordinary seasons [1..9] (same cause) |
-| `Fairy Tail - 100 Years Quest (2024)` | 0 TMDB series named ... - the folder's title is the provider's, not TMDB's |
+| `Dragon Ball Z Kai (2009)`, `Fairy Tail - 100 Years Quest (2024)`, `Yu-Gi-Oh! Duel Monsters (2000)`, `Yu-Gi-Oh! Sevens (2020)`, `Yu-Gi-Oh! VRAINS (2017)` | 0 TMDB series named ... - the folder's title is the provider's, not TMDB's |
 | a season with no runtime | TMDB states no runtime for N of N episodes; a split cannot be derived without it |
 
 The same rule covers the rest: labels that do not close at the provider's width,
@@ -136,6 +136,11 @@ while `MF_OFFLINE` is on.
 - The live clone shows the Italian names only after such a refresh: a normal
   `sync` writes the NFO and does not rewrite server state, so 1153 episodes keep
   their older English names until the next rebuild or an explicit full refresh.
+- **Whole tree**: the pass is not Conan-specific. On the same day ten flat titles
+  aligned - Detective Conan 1154 episode NFOs, Dragon Ball 153, Dragon Ball GT 64,
+  Dragon Ball Daima 20, Dragon Ball Super 131, Yu-Gi-Oh! (1998) 27, 5D's 154,
+  Arc-V 148, GX 180, Zexal 146 (2177 in all) - and a full `sync` straight after
+  planned nothing for that root (`unchanged`), so the write is idempotent.
 
 Artefacts: `C:\ProgramData\media-forge\proof\2026-12-10-conan-episode-titles\`.
 
