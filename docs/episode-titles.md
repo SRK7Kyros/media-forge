@@ -13,12 +13,14 @@ Nobody in this tool, until 2026-12-10. An episode `.nfo` carried `<season>` and
 state**, fetched years ago while the library still ran internet providers. The
 anime library now runs with `EnableInternetProviders=false` and
 `LocalMetadataReaderOrder=[Nfo]` (`root/default/Anime/options.xml`), so that state
-survives only until an item is rebuilt - and a rebuild names the item from its
+survives only until an item is re-read - and a rebuilt item was named from its
 file, which for `Detective Conan (1996) - S01E1266.mkv` is nothing at all.
 
 `<title>` in the clone's episode `.nfo` is therefore the only durable source, and
-that is what the pass writes. It is read by any scan, any refresh with
-`ReplaceAllMetadata`, and any rebuild with the providers off (measured below).
+that is what the pass writes. With the providers off the NFO is the first - and
+only - reader, so the server takes that name on any refresh of the episode,
+**including a default one** (`ReplaceAllMetadata=false`) - which is exactly what
+the daemon asks for after a sync that wrote (measured below).
 
 ## The defect
 
@@ -116,6 +118,46 @@ The same rule covers the rest: labels that do not close at the provider's width,
 an episode number the assignment never reaches, and a title whose cache is absent
 while `MF_OFFLINE` is on.
 
+## How the name reaches the server
+
+No API call from this tool beyond the daemon's own refresh, and no
+`ReplaceAllMetadata`. Every sync that wrote something asks the server to refresh
+the anime library at its end (`mediaforge/jellyfin_refresh.py` ->
+`JellyfinClient.refresh()`), and that request is what names the items:
+
+```
+POST /Items/{libraryId}/Refresh?metadataRefreshMode=Default
+     &imageRefreshMode=Default&replaceAllMetadata=false&recursive=true
+```
+
+That is a **folder validation**, not a metadata replacement: it re-reads each
+item's local metadata, and with `EnableInternetProviders=false` and
+`LocalMetadataReaderOrder=[Nfo]` (`root/default/Anime/options.xml`) the episode's
+own NFO is the only source - so its `<title>` becomes the item's `Name`. The
+library also runs `EnableRealtimeMonitor=true`, which refreshes the item a changed
+file resolves to; that path covers a stray item between full passes, but it is the
+recursive validation that walks every episode.
+
+Measured 2026-12-10, then read back read-only:
+
+| evidence | value |
+|---|---|
+| refresh requests that afternoon | 16:32:11 and 16:37:10, both `recursive=true`, `replaceAllMetadata=false` |
+| Conan episodes re-read | 1154 of 1154, `DateLastRefreshed` 16:43:50-16:44:38; 1153 in one burst at 16:44:26 (E13's 16:43:50 is the reader test's own refresh) |
+| name served per NFO | 2179 titled NFOs, 2179 equal, **0 differing** |
+| episodes with no title | 3649 (2947 NFOs without `<title>`, plus the 702 Shows episodes that have no NFO) |
+
+Every titled NFO on disk belongs to a server episode (0 orphans), so no item was
+left behind by a rename. **No mass refresh was run, and none is needed.** A scoped
+`sync --only` writes the NFO and asks for no refresh ("no library refresh
+requested"), so a scoped run is named by the next daemon pass.
+
+The earlier report got two things wrong here. It read the server's names before
+the refresh had reached the title and concluded that they would stay English; and
+it read an item's DTO straight after a refresh, which still shows the old name
+until the refresh lands, and concluded that `ReplaceAllMetadata` was the only
+reader. It is not: the default refresh reads the NFO too.
+
 ## Proof (2026-12-10)
 
 - **Write**: `mediaforge sync --only "Detective Conan (1996)"` planned and wrote
@@ -130,17 +172,19 @@ while `MF_OFFLINE` is on.
   (`S01E13`, `Kidnapped: Ayumi`) refreshed with
   `MetadataRefreshMode=FullRefresh&ReplaceAllMetadata=true` became
   `Una bambina da salvare`, the NFO's `<title>`, while its 748-character Italian
-  overview, its 12 people and its 7.7 rating all survived the refresh. A plain
-  refresh (`ReplaceAllMetadata=false`) leaves the stored name alone, which is why
-  the proof uses the rebuild's own path.
-- The live clone shows the Italian names only after such a refresh: a normal
-  `sync` writes the NFO and does not rewrite server state, so 1153 episodes keep
-  their older English names until the next rebuild or an explicit full refresh.
+  overview, its 12 people and its 7.7 rating all survived the refresh. The
+  `ReplaceAllMetadata` flag is not what carries the name - the daemon's default
+  refresh does (above); the rebuild's own path is used here only because it proves
+  the NFO is the sole source with the providers off.
+- **No mass refresh**: none was run and none is needed. The 2179 named NFOs agree
+  with the names the server already serves, and the daemon's ordinary refresh is
+  what carried them (the counts are in "How the name reaches the server").
 - **Whole tree**: the pass is not Conan-specific. On the same day ten flat titles
   aligned - Detective Conan 1154 episode NFOs, Dragon Ball 153, Dragon Ball GT 64,
   Dragon Ball Daima 20, Dragon Ball Super 131, Yu-Gi-Oh! (1998) 27, 5D's 154,
-  Arc-V 148, GX 180, Zexal 146 (2177 in all) - and a full `sync` straight after
-  planned nothing for that root (`unchanged`), so the write is idempotent.
+  Arc-V 148, GX 180, Zexal 146 - plus the two `Attack on Titan` specials, 2179 in
+  all; a full `sync` straight after planned nothing for that root (`unchanged`),
+  so the write is idempotent.
 
 Artefacts: `C:\ProgramData\media-forge\proof\2026-12-10-conan-episode-titles\`.
 

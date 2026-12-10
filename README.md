@@ -504,9 +504,10 @@ plain title, and a file spanning two episodes takes the first one's (its
 last label; a title that does not close, has an episode without runtime, or whose
 TMDB entry is not one ordinary season is **refused whole** and keeps the names it
 had. The name travels in the episode's own `.nfo` as `<title>`, in the library's
-language (`it-IT`, `en-US` only where TMDB leaves a placeholder), so a rebuild and
-a metadata-replacing refresh take it from the clone with the server's internet
-providers off. The layout does not change. This runs inside every `sync` the daemon
+language (`it-IT`, `en-US` only where TMDB leaves a placeholder), so any refresh of
+the episode - the daemon's ordinary library refresh after a sync included - takes
+it from the clone with the server's internet providers off. The layout does not
+change. This runs inside every `sync` the daemon
 makes, from `state/cache/tmdb-titles`, with no snapshot and no hand edit. Rule,
 measurements and refusals: `docs/episode-titles.md`.
 
