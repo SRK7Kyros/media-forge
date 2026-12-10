@@ -490,6 +490,26 @@ inner labels are not items of their own, and a run crossing a season boundary
 (none does today) stops at its season's last episode, because one item cannot
 span two seasons.
 
+**An episode's name is derived, not its label.** An hour-long TMDB episode the
+provider served as two 25-minute videos (Detective Conan's E11 at labels 11 and
+12) makes every label after the split hold the previous episode, so a library that
+names an item after its label shows the next episode's title on the first half.
+`mediaforge/episode_titles.py` derives each episode's width in labels from its TMDB
+`runtime` over the season's median (rounded, never more than six), takes the
+provider's own label list from the scan, and advances TMDB's own `(1/2)`-style
+marker for the second half (`(2/2)`; a doubled episode whose name carries no marker
+is named `(1/2)`/`(2/2)` on both files). A file that holds every half takes the
+plain title, and a file spanning two episodes takes the first one's (its
+`episodenumberend` already states the rest). The walk must close at the provider's
+last label; a title that does not close, has an episode without runtime, or whose
+TMDB entry is not one ordinary season is **refused whole** and keeps the names it
+had. The name travels in the episode's own `.nfo` as `<title>`, in the library's
+language (`it-IT`, `en-US` only where TMDB leaves a placeholder), so a rebuild and
+a metadata-replacing refresh take it from the clone with the server's internet
+providers off. The layout does not change. This runs inside every `sync` the daemon
+makes, from `state/cache/tmdb-titles`, with no snapshot and no hand edit. Rule,
+measurements and refusals: `docs/episode-titles.md`.
+
 Every season folder of an absolute-numbered anime also gets a `season.nfo`
 (root `<season>`, the season number plus a `<plot>`/`<overview>` pair stating
 that season's *true* episode range from the snapshot counts, e.g. S3 `78–91`).

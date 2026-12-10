@@ -65,6 +65,7 @@ def episode_spec(
     episode_end: int | None = None,
     *,
     meta: derived.AppendedEpisode | None = None,
+    title: str | None = None,
 ) -> NfoSpec:
     """The ``.nfo`` beside one episode: its numbers, plus a range's last label.
 
@@ -90,6 +91,13 @@ def episode_spec(
     ]
     if episode_end is not None and episode_end > episode:
         elements.append(("episodenumberend", str(episode_end)))
+    if meta is None and title:
+        # Jellyfin's ``BaseNfoParser`` reads an episode's name from ``<title>``;
+        # with the library's internet providers off, the NFO is the only place a
+        # name can come from. The number and the name are decided separately: the
+        # provider's label stays the item's coordinate, the title is what the file
+        # actually holds (episode_titles.py).
+        elements.append(("title", title))
     if meta is not None:
         elements.append(("title", meta.title))
         if meta.plot:
@@ -203,6 +211,7 @@ def episode_layout(
     *,
     episode_end: int | None = None,
     episode_meta: derived.AppendedEpisode | None = None,
+    episode_title: str | None = None,
     show_nfo: NfoSpec | None = None,
     season_nfo: NfoSpec | None = None,
     emit_episode_nfo: bool = False,
@@ -231,7 +240,7 @@ def episode_layout(
         nfos.append(
             (
                 PurePath(component, season_dir, nfo_name),
-                episode_spec(season, episode, episode_end, meta=episode_meta),
+                episode_spec(season, episode, episode_end, meta=episode_meta, title=episode_title),
             )
         )
     if season_nfo is not None:

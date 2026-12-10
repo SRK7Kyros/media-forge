@@ -52,6 +52,9 @@ class Settings:
     nfo_set: bool
     anime_single_season: bool
     anime_movie_hints: re.Pattern[str]
+    #: true = an episode's name is derived from its TMDB runtime and the
+    #: provider's labels and written into the episode NFO (episode_titles.py).
+    episode_titles: bool
     watch_mode: str
     poll_interval_s: float
     settle_s: float
@@ -278,6 +281,7 @@ def load_settings(repo: Path | None = None, environ: Mapping[str, str] | None = 
         anime_movie_hints=re.compile(
             _get(env, "MF_ANIME_MOVIE_HINTS", r"\b(Movie|Film)\b"), re.IGNORECASE
         ),
+        episode_titles=_bool(env, "MF_EPISODE_TITLES", True),
         watch_mode=_get(env, "MF_WATCH_MODE", "events").strip().lower(),
         poll_interval_s=_float(env, "MF_POLL_INTERVAL_SECONDS", 15.0),
         settle_s=_float(env, "MF_SETTLE_SECONDS", 20.0),

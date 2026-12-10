@@ -37,6 +37,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from mediaforge import naming
+from mediaforge.episode_titles import Alignment as TitleAlignment
+from mediaforge.episode_titles import EpisodeTitleService
 from mediaforge.models import NfoSpec, PlannedItem
 from mediaforge.naming import derived, films, franchise, parse, split_seasons
 from mediaforge.naming import seasons as seasonmap
@@ -298,6 +300,7 @@ def plan(ctx: PlanContext):
                 specials=specials,
                 record=record,
                 tile=derived.tile_windows(derived_records, anchor),
+                titles=ctx.titles,
             )
 
         for media in movies:
@@ -408,6 +411,7 @@ def _anime_items(
     specials: list[tuple] = (),
     record: derived.DerivedRecord | None = None,
     tile: tuple[tuple[int, int], ...] = (),
+    titles: EpisodeTitleService | None = None,
 ):
     """Absolute episodes of one folder, laid out in the anime library.
 
@@ -499,6 +503,12 @@ def _anime_items(
         for media, span in numbered:
             season_no, episode, end = _layout_numbers(show, span, season)
             placed.append(((season_no, episode), end, span, media))
+    alignment = None
+    if record is None and show is None and season is None and titles is not None:
+        spans = [(span.start, span.last) for _media, span in numbered if span.start >= 1]
+        if spans:
+            answer = titles.alignment(show_title, title_year.year, spans)
+            alignment = answer if isinstance(answer, TitleAlignment) else None
     specs: dict[int, NfoSpec] = {}
     if emit_nfo and record is not None:
         for season_no in sorted({number for (number, _episode), _, _, _ in placed}):
@@ -532,7 +542,7 @@ def _anime_items(
         )
     else:
         specs = {}
-    for (season_no, episode), end, _span, media in placed:
+    for (season_no, episode), end, span, media in placed:
         layout = naming.episode_layout(
             "anime",
             folder,
@@ -543,6 +553,9 @@ def _anime_items(
             episode_end=end,
             episode_meta=(
                 record.appended_for(season_no, episode) if record is not None else None
+            ),
+            episode_title=(
+                alignment.title_for(span.start, span.last) if alignment is not None else None
             ),
             show_nfo=show_nfo,
             season_nfo=specs.get(season_no),

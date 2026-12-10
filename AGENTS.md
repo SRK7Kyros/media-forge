@@ -53,6 +53,7 @@ the source in place. **Never call, restore or re-implement that tool.**
 | `mediaforge/state.py` | SQLite: provenance, NFO hashes, run journal, lock |
 | `mediaforge/naming/seasons.py` | absolute episode numbers → a provider's season layout |
 | `mediaforge/naming/derived.py` | a folder's season/episode numbers from its derived record, never from its name (`docs/derived-layouts.md`) |
+| `mediaforge/episode_titles.py` | an episode's `<title>`: its TMDB runtime over the season median against the provider's own labels (`docs/episode-titles.md`) |
 | `plugins/*.py` | one module per source shape (`detect` + `plan`) |
 | `plugins/anime_seasons.json` | season-layout snapshots, one entry per mapped show |
 | `plugins/anime_derived.json` | derived layouts, **generated** by `anime-layout`, one entry per source folder |
@@ -133,6 +134,17 @@ the source in place. **Never call, restore or re-implement that tool.**
   reads the span from the name up to 999 and loses it at four digits (measured:
   `S01E1000-E1002` with no NFO gave episode 1000 with no end), so the NFO is
   written for every run. Pinned by `tests/test_streaming_community_multiepisode.py`.
+  **An episode's name is derived, not its label** (`mediaforge/episode_titles.py`,
+  `docs/episode-titles.md`): the width of a TMDB episode in labels is its `runtime`
+  over the season median, the provider's own label list says which it serves, and
+  TMDB's `(1/2)` marker names the second half. The name rides in the episode `.nfo`
+  as `<title>`, in the library's language (`it-IT`, `en-US` only for TMDB's
+  placeholders), because the displayed name was server state from the
+  internet-providers era and nothing durable named a rebuilt item. A title that
+  does not close at the provider's last label, has an episode without runtime, or
+  is not one ordinary TMDB season is refused whole. It runs inside every `sync`
+  from `state/cache/tmdb-titles` and changes no layout; `MF_EPISODE_TITLES=false`
+  turns it off.
   The old `animeunity` root at `D:\Shows` was removed on
   2026-11-28; the `animeunity` plugin stays for a tree of that shape. Clone root:
   `D:\Media\Jellyfin`.

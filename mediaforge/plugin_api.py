@@ -10,9 +10,12 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from .models import DirectorySample, Library, MediaFile, PlannedItem
+
+if TYPE_CHECKING:
+    from .episode_titles import EpisodeTitleService
 
 
 class PluginError(RuntimeError):
@@ -35,6 +38,10 @@ class PlanContext:
     files: tuple[MediaFile, ...]
     dirs: tuple[DirectorySample, ...]
     options: Mapping[str, str]
+    #: The pipeline's episode-name resolver. A plugin that lays out a flat
+    #: absolute season asks it what each of its labels holds; ``None`` means the
+    #: pass runs without naming (tests, or a checkout with no TMDB key).
+    titles: EpisodeTitleService | None = None
 
 
 @dataclass(frozen=True, slots=True)

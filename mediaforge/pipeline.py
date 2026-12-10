@@ -19,6 +19,7 @@ from pathlib import Path
 
 from . import fsutil, registry
 from .config import Settings
+from .episode_titles import EpisodeTitleService
 from .linker import Linker
 from .models import Op, PlannedItem, ScanResult
 from .naming import parse
@@ -87,6 +88,7 @@ class Pipeline:
         interrupt=None,
         clock=time.time,
         plugins: tuple[LoadedPlugin, ...] | None = None,
+        titles: EpisodeTitleService | None = None,
     ) -> None:
         self.settings = settings
         self.store = store
@@ -98,6 +100,11 @@ class Pipeline:
         self.planner = Planner(settings)
         self._plugin_dir = _resolve_plugin_dir(settings)
         self._plugins = plugins if plugins is not None else load_plugins(self._plugin_dir)
+        # One resolver per process: the TMDB cache it fills is what every later
+        # pass reads, and a title's search is paid for once, not per episode.
+        self.titles = titles
+        if self.titles is None and settings.episode_titles:
+            self.titles = EpisodeTitleService(settings.repo_root)
 
     def _remembered_selection(self, root_id: str) -> registry.Selection | None:
         """Fall back to the plugin recorded for this root, if it is still installed.
@@ -238,6 +245,7 @@ class Pipeline:
             files=scan.files,
             dirs=scan.dirs,
             options=self.settings.raw,
+            titles=self.titles,
         )
         raw_items, plan_error = safe_plan(selection.plugin, plan_ctx)
         if plan_error:
