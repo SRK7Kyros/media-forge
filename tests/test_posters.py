@@ -830,6 +830,30 @@ def test_a_tile_whose_optional_art_is_gone_is_kept_not_failed(tmp_path: Path) ->
     assert "no image for landscape.jpg" in outcome.detail
 
 
+def test_the_live_metadata_tree_is_the_last_mirror(tmp_path: Path) -> None:
+    """An image the server fetched itself lives only there, and an item holding
+    it would keep its art as server state - the one thing this pass exists to
+    stop. The server states the path; nothing is guessed."""
+    from mediaforge import cli
+
+    class Stated:
+        def internal_metadata_path(self) -> Path:
+            return tmp_path / "metadata"
+
+    class Silent:
+        def internal_metadata_path(self) -> None:
+            return None
+
+    (tmp_path / "metadata" / "library").mkdir(parents=True)
+    settings = replace(build_library(tmp_path).settings, art_mirrors=(tmp_path / "shadow",))
+
+    assert cli._art_mirrors(settings, Stated()) == (
+        tmp_path / "shadow",
+        tmp_path / "metadata" / "library",
+    )
+    assert cli._art_mirrors(settings, Silent()) == (tmp_path / "shadow",)
+
+
 def test_a_mirror_root_that_has_gone_away_is_skipped(tmp_path: Path) -> None:
     live = tmp_path / "live"
     (live / "aa" / ("a" * 32)).mkdir(parents=True)

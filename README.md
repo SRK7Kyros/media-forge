@@ -170,9 +170,13 @@ like. Measured 2026-12-10 against shadow copy 5 (01:52) and the 5 223 current
 anime item ids: **27/27** series tiles with poster, backdrop, landscape and logo;
 **64/65** seasons; **4 662/5 126** episodes; **0/5** films (a film the mirror
 never held, since the Anime library's five film tiles were created after the
-snapshot). TMDB is asked only for what is left, and it can supply the poster, the
+snapshot). The server's **live** metadata tree is then read as the last root -
+the path comes from `/System/Info` (`InternalMetadataPath`), never from a guess -
+because an image the server fetched for an item lives there and nowhere else,
+and leaving it there is exactly the server-side state this pass exists to
+replace. TMDB is asked only for what is left, and it can supply the poster, the
 backdrop and a logo; `landscape.jpg` is a 16:9 crop TMDB does not offer as an
-asset, so it comes from the mirror or not at all. One detail of that tree decides
+asset, so it comes from a mirror or not at all. One detail of that tree decides
 the lookup: it stores **every** item's Primary as `poster.jpg` whatever the kind,
 so an episode is read under that name and written under the clone's
 `<stem>-thumb.jpg`; asking the mirror for the clone's name finds nothing
@@ -184,21 +188,24 @@ bytes JPEG against 179368 bytes RIFF), and a WebP payload under a `.jpg` name is
 not something to hand to Jellyfin, so a non-matching answer is refused rather
 than saved.
 
-**Run against the real tree on 2026-12-10**, the pass wrote **4 850 image files**
-into `D:\Media\Jellyfin\Anime`: 32 title posters, 32 backdrops, 32 logos, 27
-landscapes, 65 season posters and 4 662 episode thumbnails. Of those, the shadow
-supplied all but **15** (the five films' poster, backdrop and logo - no snapshot
-holds them, since the film tiles are newer) and **1** season's poster: Fairy
-Tail: 100 Years Quest's `Specials`, the only season folder the shadow lacks, which
-TMDB answered. The library then reads them all: one image refresh of the library
-entry produced **4 850** `BaseItemImageInfos` rows whose `Path` is the clone file
-- 4 759 Primary (32 titles + 65 seasons + 4 662 episodes), 32 Backdrop, 32 Logo
-and 27 Thumb - and the API reports a Primary on 27/27 Series, 5/5 Movie, 65/65
-Season and 4 663/5 126 Episode items (4 662 thumbnails plus one episode still
-carrying an older server-side row). The 463 episodes left blank have no image in
-the snapshot and no usable still on TMDB (measured earlier: none for this era,
+**Run against the real tree on 2026-12-10**, the pass wrote **4 856 image files**
+into `D:\Media\Jellyfin\Anime`: 32 title posters, 32 backdrops, 32 logos, 32
+landscapes, 65 season posters and 4 663 episode thumbnails. Of those, the shadow
+copies supplied all but **15** (the five films' poster, backdrop and logo - no
+snapshot holds them, since the film tiles are newer) and **1** season's poster
+(Fairy Tail: 100 Years Quest's `Specials`, the only season folder the shadow
+lacks), all from TMDB; and **6** came from the server's live tree, which is the
+residual a first pass left behind: those five films' `landscape.jpg` and one
+episode's poster (Yu-Gi-Oh! GX `S01E126`) existed only as server state, so their
+`BaseItemImageInfos` row still named Jellyfin's own folder. The library then reads
+them all: one image refresh produced **4 856** rows whose `Path` is the clone file
+- 4 760 Primary (32 titles + 65 seasons + 4 663 episodes), 32 Backdrop, 32 Logo
+and 32 Thumb - and **no** image row for any of the 5 223 anime items names a path
+outside the clone. The API reports a Primary on 27/27 Series, 5/5 Movie, 65/65
+Season and 4 663/5 126 Episode items. The 463 episodes left blank have no image
+in the snapshot and no usable still on TMDB (measured earlier: none for this era,
 and the four largest gaps have no derived record to map a TMDb season onto, so a
-guess would be a wrong picture). A second run wrote nothing (`4 759 kept`,
+guess would be a wrong picture). A second run wrote nothing (`4 760 kept`,
 `0 wrote`), `plan` still shows the same operations and **0 prunes**, and `verify`
 stays at 5 915 of 5 917 with only the two pre-existing `Blade` rows.
 

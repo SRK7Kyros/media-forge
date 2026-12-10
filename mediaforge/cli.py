@@ -1322,6 +1322,23 @@ def _art_targets(
     return found
 
 
+def _art_mirrors(settings, client: HttpJellyfinClient) -> tuple[Path, ...]:
+    """The configured mirrors, then the server's own live metadata tree.
+
+    The last root is what closes the residual case: an image the server already
+    fetched for an item - a landscape no snapshot holds, an episode's poster -
+    lives there and nowhere else, so the item would keep the row as server state
+    and lose the picture at the next rebuild. Reading it is the same contract a
+    shadow copy gets (exact bytes, keyed by item id); being live rather than a
+    snapshot, it also covers items the shadow copies predate.
+    """
+    roots = list(settings.art_mirrors)
+    stated = client.internal_metadata_path()
+    if stated is not None and (stated / "library").is_dir():
+        roots.append(stated / "library")
+    return tuple(roots)
+
+
 def _art_apply(
     settings,
     targets: list[posters.Target],
@@ -1391,7 +1408,7 @@ def _art_now(
     if not targets:
         return []
     outcomes = _art_apply(
-        settings, targets, mirrors=settings.art_mirrors, refresh=False, dry_run=False
+        settings, targets, mirrors=_art_mirrors(settings, client), refresh=False, dry_run=False
     )
     missing = sum(
         1 for outcome in outcomes if outcome.status in (posters.NO_ART, posters.NO_MATCH)
@@ -1464,7 +1481,7 @@ def _cmd_posters(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
 
-    mirrors = tuple(Path(path) for path in args.mirror) + settings.art_mirrors
+    mirrors = tuple(Path(path) for path in args.mirror) + _art_mirrors(settings, client)
     outcomes = _art_apply(
         settings,
         targets,

@@ -13,6 +13,7 @@ import json
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 
 
 class JellyfinError(RuntimeError):
@@ -256,6 +257,24 @@ class HttpJellyfinClient:
         else:
             self._request("/Library/Refresh", method="POST")
         return True
+
+    def internal_metadata_path(self) -> Path | None:
+        """Where the server keeps its own metadata, as the server itself says.
+
+        ``/System/Info`` answers a ``ProgramDataPath`` and an
+        ``InternalMetadataPath`` (``<program data>/metadata``), and the per-item
+        image folders live under ``<that>/library``. Asking rather than guessing
+        keeps the path right wherever Jellyfin is installed. ``None`` when the
+        server does not state one.
+        """
+        try:
+            info = json.loads(self._request("/System/Info") or b"{}")
+        except (JellyfinError, ValueError):
+            return None
+        if not isinstance(info, dict):
+            return None
+        stated = str(info.get("InternalMetadataPath") or "").strip()
+        return Path(stated) if stated else None
 
     def wait_idle(self, timeout_s: float) -> bool:
         """True when no library scan is still running. Never raises."""

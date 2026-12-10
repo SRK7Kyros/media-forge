@@ -270,19 +270,24 @@ item can cascade a file away. The names (measured on 12.4, not guessed - each on
 `mediaforge posters` writes them (and `sync` runs the same pass, `MF_ART_ENABLED`), from a
 **mirror** of Jellyfin's own `metadata/library` first - a volume shadow copy is one, keyed by
 the same path-derived item id, so it holds the exact image the tile used to show and costs no
-quota - and TMDB only for what it does not. One detail of that tree decides the lookup: it
-stores every item's Primary as `poster.jpg` whatever the kind, so an episode's folder holds
+quota - then the server's **live** tree (its path taken from `/System/Info`), and TMDB only for
+what neither has. The live tree is what closes the residual: an image the server fetched for an
+item lives there and nowhere else, so without it that item keeps its art as server state - the
+2026-12-10 run left exactly six such rows (five films' `landscape.jpg`, which no snapshot
+holds, and one episode's poster) until it was read. One detail of the tree decides the lookup:
+it stores every item's Primary as `poster.jpg` whatever the kind, so an episode's folder holds
 `poster.jpg` and the clone needs it under `<video stem>-thumb.jpg`; asking the mirror for the
 clone's name finds nothing (measured: the first run restored 166 files and reported 5 125
 `no-art`, all of them episodes, before the mapping was added).
 
-End state on 2026-12-10, after the library's image refresh: **4 850 files** under
-`D:\Media\Jellyfin\Anime` and **4 850** `BaseItemImageInfos` rows naming them, 32/32 titles
-with a poster, 65/65 seasons with their own, 4 662/5 126 episode thumbnails; 15 of the files
-are TMDB's (the five films, which no snapshot holds, and no `landscape.jpg` exists for them
-anywhere) and one season poster is TMDB's (Fairy Tail: 100 Years Quest's `Specials`, the only
-season folder the shadow lacks). A second run writes nothing, and `plan` after it shows no
-prune: art is never content.
+End state on 2026-12-10, after the library's image refresh: **4 856 files** under
+`D:\Media\Jellyfin\Anime` and **4 856** `BaseItemImageInfos` rows naming them, 32/32 titles with
+a poster, backdrop, logo and landscape, 65/65 seasons with their own, 4 663/5 126 episode
+thumbnails - and **no** image row for the 5 223 anime items naming a path outside the clone.
+16 of the files are TMDB's (the five films' poster, backdrop and logo, and one season poster:
+Fairy Tail: 100 Years Quest's `Specials`, the only season folder the shadow lacks), 6 are the
+live tree's (those films' landscapes and Yu-Gi-Oh! GX `S01E126`'s poster), the rest the shadow
+copies'. A second run writes nothing, and `plan` after it shows no prune: art is never content.
 
 Why the pass writes to the clone and not to Jellyfin's metadata folder: the clone is the tool's
 own tree (nothing outside it is written), it is what a rebuild recreates from, and a file there

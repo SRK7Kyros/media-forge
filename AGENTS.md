@@ -179,10 +179,14 @@ the source in place. **Never call, restore or re-implement that tool.**
   328/818). A file in the clone is served from there and re-adopted by any scan.
   `mediaforge posters` (and `sync`, under `MF_ART_ENABLED`) writes `poster.jpg`, `backdrop.jpg`,
   `logo.png`, `landscape.jpg` per title, `poster.jpg` per season and `<video stem>-thumb.jpg`
-  per episode, preferring a mirror of `metadata/library` (`MF_ART_MIRROR`, a shadow copy) over
-  TMDb; `landscape.jpg` exists only in the mirror. **The mirror stores every item's Primary as
-  `poster.jpg` whatever the kind**, so an episode is read under that name and written under
-  the clone's. The cascade, the names and the measurements: `docs/anime-mixed-library.md`.
+  per episode. The roots are read in order: `MF_ART_MIRROR` (a shadow copy), then the
+  server's **live** `metadata/library` (path from `/System/Info`'s `InternalMetadataPath`),
+  then TMDb. The live tree is not optional - an image the server fetched for an item lives
+  only there, so without it the item keeps its art as server state (measured 2026-12-10:
+  exactly 6 rows did, five films' `landscape.jpg` that no snapshot holds and one episode's
+  poster). **That tree stores every item's Primary as `poster.jpg` whatever the kind**, so an
+  episode is read under that name and written under the clone's. The cascade, the names and
+  the measurements: `docs/anime-mixed-library.md`.
 
 - **Jellyfin's `DisplayOrder` is sticky and an NFO cannot clear it.**
   `MetadataService.MergeDisplayOrder` only assigns when the *source* value is
