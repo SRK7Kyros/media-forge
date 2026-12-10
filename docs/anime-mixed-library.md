@@ -6,33 +6,58 @@ changed, deleted and destroyed; the real `Anime` library was never written to
 (its `BaseItems` count read 5 234 before and after, and no row names the scratch root).
 Scripts and snapshots: `C:\ProgramData\media-forge\proof\2026-12-10-mixed-library\`.
 
-The decision this serves - five film tiles should appear as **Movies** beside the series,
-inside the Anime library - is **not taken yet**. This is the cost of taking it.
+The destination is decided: **one library, `Anime`, mixed** - the five film tiles become
+Movie items beside the series. A second "Anime Film" library was considered and rejected
+by Kyros; it is not an alternative here. The scratch library is only a test bench: it
+answers whether a mixed library classifies our two folder shapes and whether the change
+keeps item ids. What follows is what the conversion costs, not whether to make it.
 
-## 1. Can an existing library's `CollectionType` change through the API?
+## 1. Which call flips the Anime library's `CollectionType`?
 
-**No. The library must be deleted and added again.** Measured against the server's own
-`/api-docs/openapi.json` (OpenAPI 3.0.4) and by sending every plausible request:
+**Exactly one call can set it, and only on a library that does not exist yet:
+`POST /Library/VirtualFolders`.** Everything else is structurally unable to, so the real
+library must be **deleted and added again**.
+
+The server's own spec (`/api-docs/openapi.json`, OpenAPI 3.0.4) settles it - of its five
+library endpoints only the create call carries a type at all:
+
+| endpoint | parameters / body | carries a type? |
+|---|---|---|
+| `POST /Library/VirtualFolders` | `name`, `collectionType` (enum incl. **`mixed`**), `paths`, `refreshLibrary`; body `AddVirtualFolderDto` | **yes** |
+| `POST /Library/VirtualFolders/LibraryOptions` | body `UpdateLibraryOptionsDto {Id, LibraryOptions}` | no - `LibraryOptions` has 45 properties, `CollectionType` is not one |
+| `POST /Library/VirtualFolders/Name` | `name`, `newName`, `refreshLibrary` | no |
+| `POST /Library/VirtualFolders/Paths`, `…/Paths/Update` | `MediaPathDto`, `UpdateMediaPathRequestDto` | no |
+| `DELETE /Library/VirtualFolders` | `name`, `refreshLibrary` | no |
+
+`POST /Items/{id}` does take a `BaseItemDto` that has a `CollectionType` property, but its
+enum is `unknown, movies, tvshows, music, musicvideos, trailers, homevideos, boxsets,
+books, photos, livetv, playlists, folders` - **`mixed` is not a member**, so the value
+cannot even be expressed there. That is the 400 below, and it is the structural reason no
+in-place update exists.
+
+Measured against the live server, on a scratch library:
 
 | request | answer | stored value afterwards |
 |---|---|---|
-| `POST /Library/VirtualFolders/LibraryOptions` with `{"Id":…,"LibraryOptions":{"CollectionType":"mixed"}}` | 204 | `tvshows` |
+| `POST /Library/VirtualFolders/LibraryOptions` with `{"Id":…,"LibraryOptions":{"CollectionType":"mixed"}}` | 204 | `tvshows` (unknown key ignored) |
 | same, `LibraryOptions` exactly as read (no `CollectionType`) | 204 | `tvshows` |
-| `POST /Items/{id}` body carrying `CollectionType: "mixed"` | **400** | `tvshows` |
-| `POST /Items/{id}` body carrying `CollectionType: ""` / `"folders"` / `"movies"` | 204 | `tvshows` |
+| `POST /Items/{id}` body with `CollectionType: "mixed"` | **400** - `The JSON value could not be converted to Jellyfin.Data.Enums.CollectionType` | `tvshows` |
+| `POST /Items/{id}` body with `CollectionType: ""` / `"folders"` / `"movies"` | 204 | `tvshows` |
+| `POST /Library/VirtualFolders?name=<existing>` again, no `collectionType` | 204 | **no-op**: one entry, same `ItemId`, still `tvshows` |
+| same again with `collectionType=` (empty) | 204 | **no-op** |
 
-The spec explains all four: `LibraryOptions` (the body of the first two) has **no**
-`CollectionType` property, so the key is ignored; `POST /Items/{id}` takes a full
-`BaseItemDto` that does, but the enum behind it rejects `mixed` (`The JSON value could not
-be converted to Jellyfin.Data.Enums.CollectionType`) and the call is a no-op for the other
-three values. `VirtualFolderInfo.CollectionType` lists `mixed`, and only the *create*
-call consumes it.
+**The conversion, verbatim:**
 
-So the conversion is:
-`DELETE /Library/VirtualFolders?name=Anime&refreshLibrary=false`, then
-`POST /Library/VirtualFolders?name=Anime&refreshLibrary=false` with
-`{"LibraryOptions": {...}}` and **no `collectionType` parameter** - the entry then reads
-`CollectionType: null`, which is the mixed UI.
+1. `DELETE /Library/VirtualFolders?name=Anime&refreshLibrary=false` -> **204**, the entry is
+   gone (`GET /Library/VirtualFolders` no longer lists it) and its items are deleted.
+2. `POST /Library/VirtualFolders?name=Anime&refreshLibrary=false` with body
+   `{"LibraryOptions": { …the 45-property object read from the old entry… }}` and **no
+   `collectionType` parameter** -> **204**; the entry then reads `CollectionType: null`,
+   which is the mixed UI.
+3. One library scan.
+
+There is no third step and no shortcut: re-posting the same name answers 204 and changes
+nothing, so the delete has to come first.
 
 **The library's options are not lost.** Posted on create, all eleven fields that matter
 came back identical to the old library's: `PreferredMetadataLanguage it`,
