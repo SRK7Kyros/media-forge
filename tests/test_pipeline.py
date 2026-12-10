@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import replace
 from pathlib import Path, PurePath
@@ -164,6 +165,64 @@ def test_a_target_that_moves_is_pruned_once_and_keeps_its_row(tmp_path: Path) ->
     row = store.get_link(fsutil.normalise(source))
     assert row is not None
     assert row.target_path == fsutil.normalise(new)
+    store.close()
+
+
+def test_a_film_flip_keeps_the_tile_and_drops_its_series_shape(tmp_path: Path) -> None:
+    """A downloaded film starts life as ``Season 01`` of a one-episode series, which
+    a mixed Jellyfin library reads as a *Series*. The flip moves the link to the
+    tile root and takes the series-only NFOs and the season folder with it, while
+    the tile itself (and the poster in it) stays where it is.
+    """
+    folder = "Nana Movie (2006)"
+    layouts = tmp_path / "anime_derived.json"
+    layouts.write_text(json.dumps({"version": 1, "entries": []}), encoding="utf-8")
+    library = build_library(
+        tmp_path,
+        MF_ANIME_DERIVED=str(layouts),
+        MF_PLUGIN_OVERRIDE_ANIME="streaming_community",
+    )
+    source = write(library.anime / folder / f"{folder} - E01 1080p.mkv")
+    store = SqliteStateStore(library.state / "mediaforge.db")
+    Pipeline(library.settings, store, Linker(), dry_run=False, plugins=library.plugins).sync(
+        trigger="series", only=folder
+    )
+
+    tile = library.clone / "Anime" / folder
+    season = tile / "Season 01" / f"{folder} - S01E01.mkv"
+    assert season.is_file()
+    assert (tile / "tvshow.nfo").is_file()
+    poster = write(tile / "poster.jpg", b"jpeg" * 64)
+    before = os.stat(source)
+
+    layouts.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "entries": [],
+                "films": [{"folder": folder, "tmdb": 4242}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    report = Pipeline(
+        library.settings, store, Linker(), dry_run=False, plugins=library.plugins
+    ).sync(trigger="film", only=folder)
+    assert report.ok
+
+    movie = tile / f"{folder}.mkv"
+    assert movie.is_file() and os.path.samefile(source, movie)
+    assert not season.exists()
+    assert not (tile / "Season 01").exists()
+    assert not (tile / "tvshow.nfo").exists()
+    assert poster.is_file()
+    assert "<tmdbid>4242</tmdbid>" in (tile / "movie.nfo").read_text(encoding="utf-8")
+    assert (os.stat(source).st_ino, os.stat(source).st_mtime_ns) == (
+        before.st_ino,
+        before.st_mtime_ns,
+    )
+    row = store.get_link(fsutil.normalise(source))
+    assert row is not None and row.target_path == fsutil.normalise(movie)
     store.close()
 
 

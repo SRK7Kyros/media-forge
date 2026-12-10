@@ -24,7 +24,10 @@ A release that reaches a different show is a different tile: Dragon Ball, DBZ,
 DBGT, DBS and Daima stay five tiles, and a film stays its own item because the
 snapshot files it as ``tmdb_movie``.  Within a group the earliest release is the
 tile's root; the rest carry ``merge_into`` the root, which is what removes their
-own library entry (:mod:`mediaforge.naming.derived`).
+own library entry (:mod:`mediaforge.naming.derived`).  A film has no window to
+state, so it is recorded in the document's ``films`` list instead
+(:mod:`mediaforge.naming.films`): one file, exactly one TMDB film id, no season
+of any show.
 
 Everything either resolves or is reported: no snapshot entry, no TMDB target, a
 window the snapshot's own widths contradict, two folders claiming one window.
@@ -44,6 +47,7 @@ from typing import Protocol
 from .anibridge import Edge, EdgeError, Node, Snapshot, Window, name_of
 from .anime_map import render
 from .jikan import Facts, Relation
+from .naming.films import FilmRecord
 from .title_match import MIN_SCORE, title_score
 from .tmdb_structure import Episode, Show
 from .tvdb_specials import EMPTY as NO_SPECIALS
@@ -187,6 +191,7 @@ class Layout:
     tiles: tuple[Tile, ...]
     rows: tuple[Row, ...]
     snapshot: dict[str, object]
+    films: tuple[FilmRecord, ...] = ()
 
     @property
     def entries(self) -> tuple[dict[str, object], ...]:
@@ -511,6 +516,26 @@ def _special(release: Release, node: Node | None) -> str:
             films = ", ".join(str(movie) for movie in node.movies)
             return f"{kind}: the snapshot files it as TMDB film {films}"
     return f"{kind}: not a television season window"
+
+
+def _film(release: Release, node: Node | None) -> FilmRecord | None:
+    """The folder as one TMDB film, or ``None``: the shape and the identity agree.
+
+    A film is not a season window, so it earns no entry - and a folder with no
+    entry keeps the season layout, which a mixed library reads as a *Series* even
+    though the item is a film (measured 2026-12-10, ``docs/anime-mixed-library.md``).
+    Both halves of the rule are needed: **one** ordinary file, because a film is
+    one video, and the snapshot filing it as **exactly one** TMDB film and in no
+    season of any show, because the folder name decides nothing (three of the five
+    real tiles carry no ``Movie``/``Film`` in their name).  An arc that a
+    compilation film happens to share a name with names a ``tmdb_show`` edge too,
+    and two film ids name no single item; both stay as they are.
+    """
+    if node is None or release.ordinary != 1:
+        return None
+    if len(node.movies) != 1 or node.shows:
+        return None
+    return FilmRecord(folder=release.folder, tmdb=node.movies[0])
 
 
 #: The MAL relation kinds that make an entry part of a show's main chain.  A
@@ -912,6 +937,7 @@ def derive(
     placed: dict[str, Placement] = {}
     failures: dict[str, list[str]] = {}
     specials: list[Special] = []
+    films: list[FilmRecord] = []
 
     def load(show_id: int) -> Show:
         return structure.show(show_id)
@@ -922,6 +948,23 @@ def derive(
         candidate = _special_candidate(release, node)
         if candidate is not None:
             specials.append(candidate)
+            continue
+        film = _film(release, node)
+        if film is not None:
+            films.append(film)
+            rows.append(
+                Row(
+                    release.folder,
+                    release.mal_id,
+                    release.ordinary,
+                    "single",
+                    _special(release, node),
+                    evidence="snapshot",
+                    source_id=release.source_id,
+                    proof=release.proof,
+                    anilist_id=release.anilist_id,
+                )
+            )
             continue
         if facts is not None and not facts.is_series:
             rows.append(
@@ -1192,10 +1235,12 @@ def derive(
 
     rows.sort(key=lambda row: row.folder.casefold())
     tiles.sort(key=lambda tile: (tile.show.name.casefold(), tile.root.base))
+    films.sort(key=lambda film: film.folder.casefold())
     return Layout(
         tiles=tuple(tiles),
         rows=tuple(_suspects(rows, releases)),
         snapshot=snapshot.meta(),
+        films=tuple(films),
     )
 
 
@@ -1298,6 +1343,7 @@ def document(layout: Layout, *, generated: date) -> dict[str, object]:
         "generator": GENERATOR,
         "anibridge": layout.snapshot,
         "entries": list(layout.entries),
+        "films": [{"folder": film.folder, "tmdb": film.tmdb} for film in layout.films],
     }
 
 

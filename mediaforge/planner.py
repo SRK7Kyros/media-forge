@@ -29,6 +29,10 @@ KIND_ORDER = {
     "DIR_PRUNE": 5,
 }
 FOLDER_NFOS = ("movie.nfo", "tvshow.nfo", "season.nfo")
+#: The two NFOs that decide a *tile's* shape: a film folder holds ``movie.nfo``,
+#: a series folder ``tvshow.nfo``, and a tile holding both is read by whichever
+#: of them a mixed library prefers (measured 2026-12-10, ``docs/anime-mixed-library.md``).
+TILE_NFOS = ("movie.nfo", "tvshow.nfo")
 
 
 @dataclass(slots=True)
@@ -107,6 +111,7 @@ class Planner:
         moved_from: set[str] = set()
         dirs_to_make: set[Path] = set()
         nfo_writes: dict[str, tuple[Path, str]] = {}
+        tile_nfos: dict[str, tuple[str, str]] = {}
         rows_by_source = {fsutil.normalise(path): row for path, row in previous.items()}
 
         for target_key, item in chosen.items():
@@ -155,6 +160,11 @@ class Planner:
                 path = self.nfo_path(item, relative)
                 expected = nfo.digest(spec)
                 path_key = fsutil.normalise(path)
+                if relative.name in TILE_NFOS and len(relative.parts) == 2:
+                    tile_nfos[fsutil.normalise(path.parent)] = (
+                        relative.name,
+                        item.target.library,
+                    )
                 if path_key in nfo_writes:
                     continue  # one show-level NFO is shared by every episode in it
                 if not fsutil.is_dir(path.parent):
@@ -201,6 +211,7 @@ class Planner:
             )
         )
         ops.extend(self._orphan_season_ops(chosen.values(), set(nfo_writes)))
+        ops.extend(self._tile_shape_prunes(tile_nfos))
         ops.extend(
             Op("MKDIR", fsutil.normalise(path), None, ())
             for path in sorted(dirs_to_make, key=lambda p: (len(p.parts), str(p).lower()))
@@ -427,6 +438,37 @@ class Planner:
             current = current.parent
             if current == current.parent:
                 return
+
+    def _tile_shape_prunes(self, tiles: Mapping[str, tuple[str, str]]) -> list[Op]:
+        """A tile folder states exactly one shape, so the other's NFO is stale.
+
+        A film tile is a ``.mkv`` at the folder root with ``movie.nfo``; a series
+        tile is ``Season NN`` with ``tvshow.nfo``.  A tile that changes shape keeps
+        its folder (the file lands beside the poster already there), so the
+        folder-NFO walk above stops at it and the old NFO would survive - and a
+        ``tvshow.nfo`` beside a flat mkv is read as a *Series* (measured
+        2026-12-10).  Only a folder this run names a shape for is touched, and only
+        the two files this tool writes: art and anything else stay where they are.
+        """
+        ops: list[Op] = []
+        for key, (name, library) in sorted(tiles.items()):
+            other = "tvshow.nfo" if name == "movie.nfo" else "movie.nfo"
+            path = Path(key) / other
+            if not fsutil.is_file(path):
+                continue
+            ops.append(
+                Op(
+                    "FILE_PRUNE",
+                    fsutil.normalise(path),
+                    None,
+                    (
+                        ("reason", "the tile changed shape"),
+                        ("expected_ino", ""),
+                        ("library", library),
+                    ),
+                )
+            )
+        return ops
 
     def _orphan_season_ops(
         self, items: Iterable[PlannedItem], written_nfos: set[str]

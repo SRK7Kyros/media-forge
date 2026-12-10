@@ -181,6 +181,16 @@ def test_movie_layout_without_a_franchise_emits_no_nfo() -> None:
     assert layout.nfos == ()
 
 
+def test_a_derived_film_layout_states_the_tmdb_id_and_nothing_else() -> None:
+    """A film with no franchise match still needs its NFO, because the id is the
+    only thing that identifies it (``docs/anime-mixed-library.md``)."""
+    layout = movie_layout("anime", "Titan Movie (2022)", ".mkv", None, tmdb=1333100)
+    assert layout.target.relative == PurePath("Titan Movie (2022)", "Titan Movie (2022).mkv")
+    assert layout.nfos[0][0] == PurePath("Titan Movie (2022)", "movie.nfo")
+    assert dict(layout.nfos[0][1].elements) == {"tmdbid": "1333100"}
+    assert layout.nfos[0][1].kind == "movie"
+
+
 def test_episode_layout_pins_season_and_episode_for_absolute_anime() -> None:
     show = episode_layout(
         "anime",

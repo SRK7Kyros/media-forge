@@ -3,7 +3,8 @@
 Where a source folder's season and episode numbers come from when its name is not
 the answer. The document is `plugins/anime_derived.json`, **generated** by
 `mediaforge anime-layout` - never hand-edited - and its consumers are
-`mediaforge/naming/derived.py` and the two plugins' plan branches.
+`mediaforge/naming/derived.py`, `mediaforge/naming/films.py` and the two plugins'
+plan branches.
 
 Three authorities, split on purpose:
 
@@ -223,6 +224,26 @@ provider split off restarts its labels at 1 while the numbering it belongs to do
 not. `DerivedError` refuses the whole file by name: a folder listed twice, a window
 running past the listed seasons, a season below 1, an `appended` row that collides
 with one.
+
+### The film
+
+A film has no season window to state, so it earns no entry - and a folder with no
+entry keeps the season layout, which a mixed Jellyfin library reads as a *Series*
+even though the item is a film (`docs/anime-mixed-library.md`). It is named in the
+document's `films` list instead, where the id is also the evidence:
+
+```json
+"films": [{"folder": "Attack on Titan - The Last Attack (2024)", "tmdb": 1333100}]
+```
+
+Both halves of the rule are needed: the folder holds **one** ordinary file, and the
+snapshot files it as **exactly one** `tmdb_movie` and in no season of any show. An
+arc a compilation film shares a name with names a `tmdb_show` edge too, and two
+film ids name no single item; both stay as they are. No film is an empty list, and
+a document written before this has no key at all - `naming.films.parse` reads both.
+The plan lays such a folder out with `naming.movie_layout("anime", ...)`, its
+`movie.nfo` carrying `<tmdbid>`, and `planner` prunes the tile's stale
+`tvshow.nfo`.
 
 ## The command
 

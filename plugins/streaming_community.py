@@ -17,6 +17,14 @@ season as its own entry (``My Hero Academia 2``, ``My Hero Academia 3``), so the
 tree holds one folder per season, each numbering its episodes from 1 again.
 :mod:`mediaforge.naming.split_seasons` folds those folders back onto the sibling
 that is season 1, because the metadata provider has one show with N seasons.
+
+A fifth shape is a *film*, which the downloader names like an episode
+(``... - E01 1080p.mkv``) because one folder is one video either way.  The name
+decides nothing: a folder listed in the derived document's ``films`` list is one
+the pinned AniBridge snapshot files as exactly one TMDB film and in no season of
+any show, and it is laid out as a movie - the file at the tile root beside a
+``movie.nfo`` that states the film's ``<tmdbid>``
+(:mod:`mediaforge.naming.films`).
 """
 
 from __future__ import annotations
@@ -30,7 +38,7 @@ from pathlib import Path
 
 from mediaforge import naming
 from mediaforge.models import NfoSpec, PlannedItem
-from mediaforge.naming import derived, franchise, parse, split_seasons
+from mediaforge.naming import derived, films, franchise, parse, split_seasons
 from mediaforge.naming import seasons as seasonmap
 from mediaforge.plugin_api import DetectContext, Detected, PlanContext, read_bool
 
@@ -76,8 +84,23 @@ def _derived_records(options: Mapping[str, str]) -> dict[str, derived.DerivedRec
     absent from it keeps the name-ordinal layout - which is why a partial run
     (One Piece holds E0385-E1180) is left exactly as it is.
     """
+    return derived.load(_layout_document(options))
+
+
+def _film_records(options: Mapping[str, str]) -> dict[str, films.FilmRecord]:
+    """The folders this run must lay out as a film, read from the same document.
+
+    A film has no entry in ``anime_derived.json`` - it has no window in a season
+    list - so the derivation names it under ``films`` instead
+    (:mod:`mediaforge.naming.films`). The library the tile belongs to is still the
+    planner's decision, so a document that names one cannot move bytes anywhere.
+    """
+    return films.load(_layout_document(options))
+
+
+def _layout_document(options: Mapping[str, str]) -> Path:
     configured = options.get("MF_ANIME_DERIVED", "").strip()
-    return derived.load(Path(configured).expanduser() if configured else DERIVED_MAP)
+    return Path(configured).expanduser() if configured else DERIVED_MAP
 
 
 def _anchor_title(name: str, split: dict[str, split_seasons.SeasonRef]):
@@ -189,6 +212,7 @@ def plan(ctx: PlanContext):
         (name, len(files)) for name, files in by_dir.items()
     )
     derived_records = _derived_records(ctx.options)
+    film_records = _film_records(ctx.options)
 
     for dir_name in sorted(by_dir):
         files = sorted(by_dir[dir_name], key=lambda m: m.path.name)
@@ -198,6 +222,22 @@ def plan(ctx: PlanContext):
         match = franchise.resolve(title_year.base)
         clean = match.clean_title if match else title_year.base
         folder = naming.clone_folder(clean, title_year.year)
+
+        # A film is one video. A document that names a folder now holding two
+        # disagrees with the disk, and laying both out would put two links at one
+        # path, so the folder keeps the season layout instead.
+        film = films.find(film_records, dir_name)
+        if film is not None and len(files) == 1:
+            yield from _film_items(
+                files,
+                folder,
+                film,
+                match,
+                emit_nfo=emit_nfo,
+                sorttitle=sorttitle,
+                set_enabled=set_enabled,
+            )
+            continue
 
         episodes = [(m, parse.parse_season_episode(m.path.name)) for m in files]
         shows = [(m, ref) for m, ref in episodes if ref is not None]
@@ -279,6 +319,40 @@ def _season_last_episode(show: seasonmap.ShowSeasons, season: int) -> int | None
         return None
     _first, last_absolute, count = bounds
     return last_absolute if show.mode == "absolute" else count
+
+
+def _film_items(
+    files,
+    folder: str,
+    film: films.FilmRecord,
+    match,
+    *,
+    emit_nfo: bool,
+    sorttitle: bool,
+    set_enabled: bool,
+):
+    """One folder the snapshot files as a film: the video *is* the movie.
+
+    The tile keeps the folder the season layout would have used, so the poster
+    already sitting at its root stays with the item; what changes is the shape -
+    the mkv lands at the root instead of ``Season 01``, with no ``tvshow.nfo``
+    and no season folder, which is the only arrangement a mixed library reads as
+    a Movie (measured 2026-12-10, ``docs/anime-mixed-library.md``).
+    ``movie.nfo`` carries the film's ``<tmdbid>``: the identity is what decides
+    the item, never the file name, and the id is what pins it.
+    """
+    for media in files:
+        layout = naming.movie_layout(
+            "anime",
+            folder,
+            media.path.suffix.lower(),
+            match,
+            emit_nfo=emit_nfo,
+            sorttitle=sorttitle,
+            set_enabled=set_enabled,
+            tmdb=film.tmdb,
+        )
+        yield _item(media, layout)
 
 
 def _layout_numbers(

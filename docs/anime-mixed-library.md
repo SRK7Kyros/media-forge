@@ -150,23 +150,29 @@ folder item. Five of the 32 series are the film tiles
 
 ## What media-forge has to change
 
-- **A film signal.** The downloader delivers a film as `<Title> (Year) - E01 1080p.mkv`, so
-  `plugins/streaming_community.py::plan` matches `_episode_span`, sends it to `_anime_items`
-  and produces `Season 01\...S01E01.mkv`. Its `movies` branch (-> `naming.movie_layout`)
-  never fires for these. The test has to be the identity (the TMDB entity is a film), not
-  the filename. `title_identity` and the AniBridge snapshot's film nodes already resolve
-  those identities.
-- **`naming.movie_layout`** already writes the measured winning shape; it needs the Anime
-  library key (config already names `anime`) instead of `movies`.
-- **`naming.movie_spec`** emits only `<sorttitle>`/`<set>`. Measured: `<tmdbid>` in
-  `movie.nfo` is what pins the item, so it needs the film id there.
-- **`planner.build`**: the move is one `LINK_CREATE` at the tile root plus prunes of
-  `Season 01\*`, `tvshow.nfo`, `season.nfo`, the episode `.nfo` and the `Season 01`
-  directory - while the tile folder itself survives, because it now holds the mkv. Today's
-  moved-from logic only empties a whole tile.
-- **`posters`** targets a series item today; after the change its target is a Movie item.
+**Shipped 2026-12-10**, except the line marked *(open)*.
+
+- **A film signal.** `anime_layout.derive` already decided it (the `single` row whose reason is
+  "MAL type Movie: the snapshot files it as TMDB film N"), so that same decision travels in
+  `plugins/anime_derived.json`'s `films` list and `mediaforge/naming/films.py` reads it: a folder
+  is a film when it holds **one** video and the snapshot files it as **exactly one** TMDB film
+  and in no season of any show. The name decides nothing (three of the five carry no
+  `Movie`/`Film`), which is why this is data and not a pattern in `plan`.
+  `plugins/streaming_community.py::plan` reads the list and lays the folder out as a movie in
+  `anime`; the `animeunity` plugin (a dormant tree shape) has no such rule. Resolved here:
+  The Last Attack 1333100, The Roar of Awakening 492999, Episode Nagi 1104844, Dumpster Battle
+  1012201, Hidden Inventory_Premature Death 1338799.
+- **`naming.movie_layout`** writes the measured winning shape already; the library key is the
+  caller's, and the film branch passes `anime`.
+- **`naming.movie_spec`** takes an optional `tmdb` and writes `<tmdbid>` beside
+  `<sorttitle>`/`<set>`.
+- **`planner.build`** prunes the tile's stale `tvshow.nfo` (`_tile_shape_prunes`), symmetric for
+  a series tile that finds a stale `movie.nfo`. The `Season 01\*`, `season.nfo`, episode `.nfo`
+  and the season directory are already pruned by the moved-from and orphan-season walks, and the
+  tile folder survives because it now holds the mkv.
+- **`posters`** targets a series item today; after the change its target is a Movie item. *(open)*
 - Art is fine in place: 3 of the 5 tiles carry `poster.jpg` at the tile root, which a movie
-  folder reads.
+  folder reads - and the shape prune touches only the two NFOs, never art.
 
 Order that pays one scan: rewrite the five tiles first (under `tvshows` a flat mkv is a
 harmless Series with one episode - measured), then convert the library and let its single

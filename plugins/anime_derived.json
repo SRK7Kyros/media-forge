@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-09",
+  "generated": "2026-12-10",
   "generator": "mediaforge anime-layout: MAL identity, the pinned AniBridge mapping snapshot and TMDB season structure (docs/derived-layouts.md)",
   "anibridge": {
     "sha256": "7d3ab8d446212e5f81a55265c9a487e2be99f58f873d13c18cca60e2cb4aba8e",
@@ -866,6 +866,28 @@
       "last_episode": 25,
       "evidence": "snapshot",
       "source": "mediaforge anime-layout: MAL identity, the pinned AniBridge mapping snapshot and TMDB season structure (docs/derived-layouts.md)"
+    }
+  ],
+  "films": [
+    {
+      "folder": "Attack on Titan - The Last Attack (2024)",
+      "tmdb": 1333100
+    },
+    {
+      "folder": "Attack on Titan - The Roar of Awakening (2018)",
+      "tmdb": 492999
+    },
+    {
+      "folder": "Blue Lock - Episode Nagi (2024)",
+      "tmdb": 1104844
+    },
+    {
+      "folder": "Haikyu!! Movie - The Dumpster Battle (2024)",
+      "tmdb": 1012201
+    },
+    {
+      "folder": "Jujutsu Kaisen - Hidden Inventory_Premature Death (2025)",
+      "tmdb": 1338799
     }
   ]
 }

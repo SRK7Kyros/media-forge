@@ -33,13 +33,27 @@ def clone_folder(clean_title: str, year: int | None) -> str:
 
 
 def movie_spec(
-    match: FranchiseMatch | None, *, sorttitle: bool, set_enabled: bool
+    match: FranchiseMatch | None,
+    *,
+    sorttitle: bool,
+    set_enabled: bool,
+    tmdb: int | None = None,
 ) -> NfoSpec | None:
+    """``tmdb`` pins the item to one provider entry, for a film this tool derived.
+
+    Jellyfin's XbmcMetadata reads a movie's provider ids from ``<tmdbid>`` (its
+    movie element list carries ``imdb_id``/``imdbid``/``tmdbid``/``uniqueid``),
+    and a measured scan identified the film from it even when the folder name was
+    ambiguous.  A folder that states no id keeps a ``movie.nfo`` that asserts
+    only what a franchise match already gave it, so nothing else changes.
+    """
     elements: list[tuple[str, str]] = []
     if match is not None and sorttitle:
         elements.append(("sorttitle", franchise.sort_title(match)))
     if match is not None and set_enabled and match.set_name:
         elements.append(("set", match.set_name))
+    if tmdb is not None:
+        elements.append(("tmdbid", str(tmdb)))
     if not elements:
         return None
     return NfoSpec(kind="movie", elements=tuple(elements))
@@ -152,12 +166,22 @@ def movie_layout(
     emit_nfo: bool = True,
     sorttitle: bool = True,
     set_enabled: bool = True,
+    tmdb: int | None = None,
 ) -> Layout:
-    """``Movies\\Iron Man (2008)\\Iron Man (2008).mkv`` + ``movie.nfo``."""
+    """``Movies\\Iron Man (2008)\\Iron Man (2008).mkv`` + ``movie.nfo``.
+
+    The mkv sits at the *tile root* with no season folder and no ``tvshow.nfo``,
+    which is the one shape a mixed library reads as a Movie (measured 2026-12-10);
+    ``tmdb`` writes the id that pins it.
+    """
     component = sanitize.sanitize_component(folder)
     filename = component + ext
     nfos: list[tuple[PurePath, NfoSpec]] = []
-    spec = movie_spec(match, sorttitle=sorttitle, set_enabled=set_enabled) if emit_nfo else None
+    spec = (
+        movie_spec(match, sorttitle=sorttitle, set_enabled=set_enabled, tmdb=tmdb)
+        if emit_nfo
+        else None
+    )
     if spec is not None:
         nfos.append((PurePath(component, "movie.nfo"), spec))
     return Layout(

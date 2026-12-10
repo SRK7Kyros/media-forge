@@ -26,7 +26,7 @@ from mediaforge import (
     tmdb_structure,
     tvdb_specials,
 )
-from mediaforge.naming import derived
+from mediaforge.naming import derived, films
 
 
 def facts(
@@ -881,6 +881,54 @@ def test_a_film_is_never_a_window_in_a_season_list() -> None:
     assert layout.entries == ()
     assert layout.rows[0].status == "single"
     assert "TMDB film 300" in layout.rows[0].detail
+
+
+def test_a_film_is_recorded_with_the_tmdb_id_that_pins_it() -> None:
+    """A film earns no entry, so the plan would read it as a one-episode series.
+
+    The document therefore names it under ``films``, and the plugin lays it out as
+    a movie (``docs/anime-mixed-library.md``).
+    """
+    structure = FakeStructure({100: titan_show()})
+    table = snapshot({"mal:1": {"tmdb_movie:300": {}}})
+    layout = anime_layout.derive(
+        (release("Titan Movie", 1, 1, kind="Movie", first=date(2022, 1, 1)),), table, structure
+    )
+
+    assert layout.films == (films.FilmRecord(folder="Titan Movie", tmdb=300),)
+    document = anime_layout.document(layout, generated=date(2026, 12, 10))
+    assert document["films"] == [{"folder": "Titan Movie", "tmdb": 300}]
+    assert films.parse(json.loads(json.dumps(document)))["titan movie"].tmdb == 300
+
+
+def test_a_folder_the_snapshot_files_in_a_season_is_not_a_film() -> None:
+    """One file is not the rule on its own: the identity has to name a film too."""
+    structure = FakeStructure({100: titan_show()})
+    table = snapshot({"mal:1": {"tmdb_show:100:s1": {"1-4": "1-4"}}})
+    layout = anime_layout.derive(
+        (release("Titan (2020)", 1, 4, kind="Movie"),), table, structure
+    )
+
+    assert layout.films == ()
+
+
+def test_two_tmdb_films_are_not_one_item() -> None:
+    table = snapshot({"mal:1": {"tmdb_movie:300": {}, "tmdb_movie:301": {}}})
+    layout = anime_layout.derive(
+        (release("Titan Films", 1, 1, kind="Movie"),), table, FakeStructure({})
+    )
+
+    assert layout.films == ()
+
+
+def test_an_episode_run_is_never_flattened_into_one_film() -> None:
+    """A folder of 12 episodes stays a season even if a film edge names it."""
+    table = snapshot({"mal:1": {"tmdb_movie:300": {}}})
+    layout = anime_layout.derive(
+        (release("Titan Compendium", 1, 12, kind="Movie"),), table, FakeStructure({})
+    )
+
+    assert layout.films == ()
 
 
 def test_an_airing_folder_has_no_window_yet() -> None:
