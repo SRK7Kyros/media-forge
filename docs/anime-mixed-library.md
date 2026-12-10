@@ -1,0 +1,148 @@
+# Turning the Anime library into mixed content
+
+Probe measured 2026-12-10 on Jellyfin **12.4.0**. A scratch library (`Anime Mixed Test`,
+`D:\Media\JellyfinTest\MixedProbe`, junctions into the real tiles) was created, scanned,
+changed, deleted and destroyed; the real `Anime` library was never written to
+(its `BaseItems` count read 5 234 before and after, and no row names the scratch root).
+Scripts and snapshots: `C:\ProgramData\media-forge\proof\2026-12-10-mixed-library\`.
+
+The decision this serves - five film tiles should appear as **Movies** beside the series,
+inside the Anime library - is **not taken yet**. This is the cost of taking it.
+
+## 1. Can an existing library's `CollectionType` change through the API?
+
+**No. The library must be deleted and added again.** Measured against the server's own
+`/api-docs/openapi.json` (OpenAPI 3.0.4) and by sending every plausible request:
+
+| request | answer | stored value afterwards |
+|---|---|---|
+| `POST /Library/VirtualFolders/LibraryOptions` with `{"Id":…,"LibraryOptions":{"CollectionType":"mixed"}}` | 204 | `tvshows` |
+| same, `LibraryOptions` exactly as read (no `CollectionType`) | 204 | `tvshows` |
+| `POST /Items/{id}` body carrying `CollectionType: "mixed"` | **400** | `tvshows` |
+| `POST /Items/{id}` body carrying `CollectionType: ""` / `"folders"` / `"movies"` | 204 | `tvshows` |
+
+The spec explains all four: `LibraryOptions` (the body of the first two) has **no**
+`CollectionType` property, so the key is ignored; `POST /Items/{id}` takes a full
+`BaseItemDto` that does, but the enum behind it rejects `mixed` (`The JSON value could not
+be converted to Jellyfin.Data.Enums.CollectionType`) and the call is a no-op for the other
+three values. `VirtualFolderInfo.CollectionType` lists `mixed`, and only the *create*
+call consumes it.
+
+So the conversion is:
+`DELETE /Library/VirtualFolders?name=Anime&refreshLibrary=false`, then
+`POST /Library/VirtualFolders?name=Anime&refreshLibrary=false` with
+`{"LibraryOptions": {...}}` and **no `collectionType` parameter** - the entry then reads
+`CollectionType: null`, which is the mixed UI.
+
+**The library's options are not lost.** Posted on create, all eleven fields that matter
+came back identical to the old library's: `PreferredMetadataLanguage it`,
+`MetadataCountryCode IT`, `EnableRealtimeMonitor`, `EnableLUFSScan`, `SaveLocalMetadata`,
+`EnableInternetProviders`, `MetadataSavers []`, `LocalMetadataReaderOrder ["Nfo"]`,
+`AutomaticRefreshIntervalDays 0`, `EnableAutomaticSeriesGrouping`,
+`SeasonZeroDisplayName`. Replaying them is one POST body, not a reconfiguration.
+
+## 2. Do item ids survive a delete-and-add?
+
+**Yes, per item - and only a type change re-ids anything.** Two measurements:
+
+- **The library's own item id survived.** `43ca89546783c59c2a38cc80b6e739ac` both times,
+  same name and path, before and after the delete.
+- **137 tracked rows: 133 kept their id** across `tvshows` -> delete -> mixed. The only
+  changes were the two variants whose *type* changed (a `.mkv` sitting directly in a
+  folder: `Series`+`Episode` under `tvshows`, one `Movie` with a new id under mixed).
+  Every junctioned real tile - 3 series, 9 seasons, 118 episodes - kept its id.
+- **A plain rescan changes nothing**: the mixed library, rescanned after two folders were
+  added, kept 135 of 135 ids, 0 type changes.
+
+Consequence for the real conversion: **the library-type change alone re-ids nothing**.
+Ids move only where the layout changes, i.e. in the five film tiles, and there because
+the item is a different kind of thing.
+
+## 3. What type does each shape get in a mixed library?
+
+Measured on the scratch library (`CollectionType: null`), three shapes coexisting:
+
+| shape | Type | children |
+|---|---|---|
+| `<Title> (Year)\tvshow.nfo` + `Season 01\<name> - S01E01.mkv` | **Series** | `Season` items, episodes |
+| `<Title> (Year)\<Title> (Year).mkv`, one file, no season structure | **Movie** | - (the item *is* the mkv) |
+| series with a `Season 00` folder | **Series** | `Season 00` reads `Specials` (`SeasonZeroDisplayName`) |
+
+So the library type decides nothing per tile: **the layout does**. A season-shaped film
+tile stays a Series even inside a mixed library - that was measured with the real
+`Haikyu!! Movie - The Dumpster Battle (2024)` tile junctioned in.
+
+## 4. What must media-forge write for a film tile to become a Movie?
+
+Five variants, one library, one scan:
+
+| variant | shape | Type |
+|---|---|---|
+| bare | `<title>.mkv` at the tile root, no NFO | **Movie** (identified by name: `Tmdb 1012201`) |
+| movie-nfo | `<title>.mkv` + `movie.nfo` with `<tmdbid>` | **Movie**, `Tmdb 1333100` from the NFO |
+| tvshow trap | `<title>.mkv` + `tvshow.nfo` | **Series** |
+| nested | `Season 01\<name> - S01E01.mkv` + `movie.nfo` at the root | **Series** |
+| episode-named | `<name> - S01E01.mkv` at the root + `movie.nfo` | **Movie** |
+
+Minimum: **the video file directly in the tile folder, with no `tvshow.nfo` and no
+`Season NN` folder.** The filename is not decisive (an `S01E01` name is still a Movie when
+a `movie.nfo` sits beside it); a `tvshow.nfo` or a season folder is. `<tmdbid>` inside
+`movie.nfo` is what pins the identity, and it is read.
+
+`mediaforge/naming/movie_layout` already emits exactly that shape, and the Movies library
+already uses it (`D:\Media\Jellyfin\Movies\Ant-Man (2015)\` = `.mkv` + `movie.nfo`).
+
+## Cost of the real conversion
+
+Real `Anime` library today: **5 234 items** = 32 Series + 70 Seasons + 5 131 Episodes + the
+folder item. Five of the 32 series are the film tiles
+(`Attack on Titan - The Last Attack (2024)`, `Blue Lock - Episode Nagi (2024)`,
+`Haikyu!! Movie - The Dumpster Battle (2024)`,
+`Jujutsu Kaisen - Hidden Inventory_Premature Death (2025)`,
+`Attack on Titan - The Roar of Awakening (2018)`), 15 items together.
+
+1. **Items that change id: 15 -> 5.** Each film tile loses its Series, Season and Episode
+   item and gains one Movie item: 5 Series + 5 Seasons + 5 Episodes die, 5 Movie ids are
+   born. The other **5 219 items keep theirs** (5 131 episodes, 65 seasons, 27 series).
+2. **Segment rows orphaned: 0.** The plugin's `introskipper-v2.db` `Segments` holds **0**
+   rows on those 15 ids. Jellyfin's own `MediaSegments` holds **3** Outro rows (Type 4) on
+   three of the five film episodes (Nagi, Hidden Inventory, Dumpster Battle); Jellyfin
+   deletes a segment with its item (`debt.md` N1), so they disappear with the item and
+   leave no orphan. No episode anywhere else is touched.
+3. **Episodes re-analysed: 0.** Ids survive, so IntroSkipper's rows keep pointing at the
+   items they describe. The precedent for the opposite is the 2026-12-08 fold: 426
+   re-analyses cost 405 Intro + 414 Outro rows.
+4. **What it would cost if the ids did move.** Measured anime throughput from the plugin's
+   own row timestamps: 557 items in 76.6 min (**7.3/min**), 176 in 22.1 min (**8.0/min**),
+   102 in 10.6 min (**9.7/min**) -> **~8.5 episodes/min**, so 5 131 episodes = **~604 min,
+   ~10 h** (range 8.8-11.7 h), and 31.6 h at the slow scoped-pass rate (42 episodes in
+   15.4 min). This is the number that does *not* have to be paid.
+5. **Library-level:** 2 API calls (delete, create-with-options) and one scan; the item id
+   and every library option survive, as measured. Verify the id right after the create and
+   re-apply art if it ever changes.
+6. **Playstate at risk: none.** `UserData` holds 0 rows for the five film episodes (never
+   played, not favourite, no resume point).
+
+## What media-forge has to change
+
+- **A film signal.** The downloader delivers a film as `<Title> (Year) - E01 1080p.mkv`, so
+  `plugins/streaming_community.py::plan` matches `_episode_span`, sends it to `_anime_items`
+  and produces `Season 01\...S01E01.mkv`. Its `movies` branch (-> `naming.movie_layout`)
+  never fires for these. The test has to be the identity (the TMDB entity is a film), not
+  the filename. `title_identity` and the AniBridge snapshot's film nodes already resolve
+  those identities.
+- **`naming.movie_layout`** already writes the measured winning shape; it needs the Anime
+  library key (config already names `anime`) instead of `movies`.
+- **`naming.movie_spec`** emits only `<sorttitle>`/`<set>`. Measured: `<tmdbid>` in
+  `movie.nfo` is what pins the item, so it needs the film id there.
+- **`planner.build`**: the move is one `LINK_CREATE` at the tile root plus prunes of
+  `Season 01\*`, `tvshow.nfo`, `season.nfo`, the episode `.nfo` and the `Season 01`
+  directory - while the tile folder itself survives, because it now holds the mkv. Today's
+  moved-from logic only empties a whole tile.
+- **`posters`** targets a series item today; after the change its target is a Movie item.
+- Art is fine in place: 3 of the 5 tiles carry `poster.jpg` at the tile root, which a movie
+  folder reads.
+
+Order that pays one scan: rewrite the five tiles first (under `tvshows` a flat mkv is a
+harmless Series with one episode - measured), then convert the library and let its single
+scan land 5 Movies + 27 Series.
