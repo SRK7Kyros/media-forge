@@ -121,9 +121,9 @@ while `MF_OFFLINE` is on.
 ## How the name reaches the server
 
 No API call from this tool beyond the daemon's own refresh, and no
-`ReplaceAllMetadata`. Every sync that wrote something asks the server to refresh
-the anime library at its end (`mediaforge/jellyfin_refresh.py` ->
-`JellyfinClient.refresh()`), and that request is what names the items:
+`ReplaceAllMetadata`. Every sync asks the server to refresh the anime library at
+its end (`mediaforge/jellyfin_refresh.py` -> `JellyfinClient.refresh()`), whether
+or not it wrote, and that request is what names the items:
 
 ```
 POST /Items/{libraryId}/Refresh?metadataRefreshMode=Default
@@ -142,7 +142,7 @@ Measured 2026-12-10, then read back read-only:
 
 | evidence | value |
 |---|---|
-| refresh requests that afternoon | 16:32:11 and 16:37:10, both `recursive=true`, `replaceAllMetadata=false` |
+| the refresh that can explain the 16:44 saves | requested at 16:32:11 and 16:37:10, both `recursive=true`, `replaceAllMetadata=false` (a later one at 16:47:47 followed an `unchanged` pass) |
 | Conan episodes re-read | 1154 of 1154, `DateLastRefreshed` 16:43:50-16:44:38; 1153 in one burst at 16:44:26 (E13's 16:43:50 is the reader test's own refresh) |
 | name served per NFO | 2179 titled NFOs, 2179 equal, **0 differing** |
 | episodes with no title | 3649 (2947 NFOs without `<title>`, plus the 702 Shows episodes that have no NFO) |
