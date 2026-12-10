@@ -229,9 +229,14 @@ Two things this cost, both worth knowing before anyone repeats it:
   a plain directory and a junction, `collectionType=mixed` and none - all resolved `Movie`.
   Only the real library failed, and only because of the inherited item row. A probe that
   builds its own library therefore proves the *shape*, never the *migration*.
-- **The attached rows come back.** Right after the item delete, the same query read
-  `UserData` 1 row and `MediaSegments` 0 for the library. One run of the library's own Media
-  Segment Scan (`TaskExtractMediaSegments`) re-projected all 9 255 rows in ~40 s from the
-  plugin's store (`introskipper-v2.db`, keyed by the same path-derived item ids), and the
-  313 user-data rows read identical to the snapshot. A mid-flight count is not a state to
-  act on.
+- **The attached rows: one real loss, one measurement artefact.** Right after the item
+  delete, a mid-flight read saw `UserData` 1 row and `MediaSegments` 0 for the library. The
+  segments were genuinely cascaded away (table 10 600 -> 1 360) and one run of the library's
+  Media Segment Scan (`TaskExtractMediaSegments`) re-projected all 9 255 rows in ~40 s from
+  the plugin's store, which is keyed by the same path-derived item ids. The user data was
+  never lost: the table held 2 263 rows before and after, and the reading was a **join
+  artefact** - the pre-flip rows carried undashed ids and the re-created ones carry dashed
+  ids (`8DCEAC99-ECFA-...`), so an `ItemId` join matched almost nothing. Every id in the
+  database is dashed now (13 458 / 2 263 / 10 537) and the 313 rows match the snapshot one
+  for one. Normalise the id on both sides before believing a count, and never act on a
+  count taken mid-rebuild.
