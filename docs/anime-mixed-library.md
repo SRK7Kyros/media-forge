@@ -177,3 +177,29 @@ folder item. Five of the 32 series are the film tiles
 Order that pays one scan: rewrite the five tiles first (under `tvshows` a flat mkv is a
 harmless Series with one episode - measured), then convert the library and let its single
 scan land 5 Movies + 27 Series.
+
+## The five tiles, rewritten (2026-12-10)
+
+Step 1 is done on the clone; the library is **still `tvshows`** and its conversion is not
+part of this change.
+
+- `sync --only "<title>" --apply` per title, 8 ops each: one `LINK_CREATE` at the tile root,
+  one `movie.nfo`, one `tvshow.nfo` prune, three `Season 01\*` prunes, the `Season 01`
+  directory (pruned) and the tile's own `DIR_PRUNE` (refused: not empty). Unrelated drift
+  elsewhere in the library was left alone by scoping to the title.
+- Each tile now reads `<Title> (2024)\<Title> (2024).mkv` + `movie.nfo` (`<tmdbid>` 1333100,
+  492999, 1104844, 1012201, 1338799), with `poster.jpg` wherever it already was. The
+  episodes' `.nfo`, `season.nfo`, `tvshow.nfo` and the `Season 01` folder are gone.
+- **The source tree did not move**: for all five folders `D:\Shows\streaming-community\animeunity\<title>`
+  has the same entries, sizes and `mtime_ns` before and after.
+- **Proved on a mixed library**, not inferred: a scratch `Anime Mixed Test` (created with no
+  `collectionType`, so `CollectionType: null`) over junctions to one flipped tile and one
+  untouched series tile scanned to 31 items - the film as **Movie** `Tmdb 1338799` (the id
+  read from `movie.nfo`) and the series as **Series** `Tmdb 127532` with its 2 seasons and
+  26 episodes. Library deleted, folder removed, all 31 ids **404**, 0 items left pointing
+  under the scratch root.
+- `mediaforge verify`: 5 915 of 5 917 rows healthy; the 2 it flags are the pre-existing
+  `Movies\Blade` / `Blade II` collision rows, unrelated to this change.
+
+Scripts and snapshots: `C:\ProgramData\media-forge\proof\2026-12-10-anime-films\`.
+
