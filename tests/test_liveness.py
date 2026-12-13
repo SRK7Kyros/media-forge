@@ -34,7 +34,8 @@ class Clock:
 
 
 def _sweeper(library: Fixture, store: SqliteStateStore, clock: Clock) -> LivenessSweeper:
-    return LivenessSweeper(library.settings, store, Linker(), clock=clock)
+    """One fake clock for both, so a test advances the schedule and the grace window."""
+    return LivenessSweeper(library.settings, store, Linker(), clock=clock, wall=clock)
 
 
 def test_a_deleted_source_prunes_the_entry_after_the_grace_window(
@@ -178,7 +179,11 @@ def test_an_unreadable_source_root_pauses_pruning_instead_of_emptying_the_clone(
 
 
 def test_a_dangling_link_with_no_row_is_still_swept(pipeline, library: Fixture) -> None:
-    """The database can forget a link (restore, killed run); the tree must not."""
+    """The database can forget a link (restore, killed run); the tree must not.
+
+    No grace window: nothing is being replaced behind a row here, and the clock
+    that would hold one dies with this ``sweep`` child.
+    """
     pipe, store = pipeline
     pipe.sync(trigger="first")
     source = library.source("shows") / SHOWS_MCU
@@ -189,11 +194,7 @@ def test_a_dangling_link_with_no_row_is_still_swept(pipeline, library: Fixture) 
     store.delete_link(fsutil.normalise(source))
     assert store.get_link(fsutil.normalise(source)) is None
 
-    clock = Clock()
-    sweeper = _sweeper(library, store, clock)
-    sweeper.sweep()
-    clock.advance(library.settings.orphan_scan_interval_s + 1.0)
-    result = sweeper.sweep()
+    result = _sweeper(library, store, Clock()).sweep()
 
     assert fsutil.normalise(target) in result.pruned
     assert not fsutil.exists(target)
@@ -265,12 +266,100 @@ def test_the_tree_pass_can_be_turned_off(pipeline, library: Fixture) -> None:
 
     clock = Clock()
     settings = replace(library.settings, orphan_scan_interval_s=0.0)
-    sweeper = LivenessSweeper(settings, store, Linker(), clock=clock)
+    sweeper = LivenessSweeper(settings, store, Linker(), clock=clock, wall=clock)
     for _ in range(3):
         sweeper.sweep()
         clock.advance(600.0)
 
     assert fsutil.exists(target)
+
+
+def test_a_second_sweep_child_does_not_walk_the_tree_again(
+    pipeline, library: Fixture
+) -> None:
+    """The schedule lives in the database, so a fresh child inherits it."""
+    pipe, store = pipeline
+    pipe.sync(trigger="first")
+    clock = Clock()
+
+    first = _sweeper(library, store, clock).sweep()
+    clock.advance(library.settings.orphan_scan_interval_s - 1.0)
+    second = _sweeper(library, store, clock).sweep()
+
+    assert first.tree_walked is True
+    assert second.tree_walked is False
+    assert second.tree_links == 0
+
+
+def test_a_run_that_never_finished_wakes_the_tree_pass_early(
+    pipeline, library: Fixture
+) -> None:
+    """A link written by a run that died before recording it has no row at all."""
+    pipe, store = pipeline
+    pipe.sync(trigger="first")
+    clock = Clock()
+    _sweeper(library, store, clock).sweep()
+
+    clock.advance(60.0)
+    assert _sweeper(library, store, clock).sweep().tree_walked is False
+
+    store.begin_run("sync", int(clock.now))
+    clock.advance(60.0)
+    walked = _sweeper(library, store, clock).sweep()
+    clock.advance(60.0)
+    after = _sweeper(library, store, clock).sweep()
+
+    assert walked.tree_walked is True, "a killed run leaves entries no row explains"
+    assert after.tree_walked is False, "one old crash must not wake every later sweep"
+
+
+def test_one_walk_covers_the_tree_over_several_budgeted_ticks(
+    pipeline, library: Fixture
+) -> None:
+    """A budget bounds one tick; the count cursor makes the next one continue."""
+    pipe, store = pipeline
+    pipe.sync(trigger="first")
+    total = _count_links(library.clone)
+    settings = replace(library.settings, orphan_scan_budget_entries=1)
+    clock = Clock()
+    sweeper = LivenessSweeper(settings, store, Linker(), clock=clock, wall=clock)
+
+    walked = ticks = 0
+    while True:
+        result = sweeper.sweep(grace_s=0.0)
+        walked += result.tree_links
+        ticks += 1
+        if not result.tree_continues:
+            break
+        assert ticks < total + 2
+
+    assert total > 1, "the fixture must hold more than one link for this to mean anything"
+    assert walked == total
+    assert ticks == total
+
+    source = library.source("shows") / SHOWS_MCU
+    target = library.clone / "Movies" / "Iron Man (2008)" / "Iron Man (2008).mkv"
+    source.unlink()
+    store.delete_link(fsutil.normalise(source))
+    for _ in range(total + 1):
+        result = sweeper.sweep(grace_s=0.0, force_tree=True)
+        if result.pruned:
+            break
+
+    assert result.pruned == [fsutil.normalise(target)]
+    assert fsutil.exists(target) is False
+
+
+def _count_links(root: Path) -> int:
+    total = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [
+            name
+            for name in dirnames
+            if not fsutil.is_reparse_point(Path(dirpath) / name)
+        ]
+        total += sum(1 for name in filenames if fsutil.is_symlink(Path(dirpath) / name))
+    return total
 
 
 def test_a_row_naming_a_path_outside_the_clone_root_is_refused(
@@ -380,6 +469,27 @@ def test_a_directory_link_inside_the_clone_tree_is_never_removed(
 
     assert link not in removed
     assert os.path.lexists(link)
+    assert (external / "keep.mkv").is_file()
+
+
+def test_the_tree_walk_does_not_descend_a_directory_link(
+    pipeline, library: Fixture, tmp_path: Path
+) -> None:
+    """``os.walk`` descends a junction; the entries beyond it are not this tool's."""
+    pipe, store = pipeline
+    pipe.sync(trigger="first")
+    external = tmp_path / "external"
+    write(external / "keep.mkv")
+    gone = library.source("shows") / "Gone (1999)" / "Gone (1999) 1080p.mkv"
+    os.symlink(str(gone), str(external / "foreign.mkv"), target_is_directory=False)
+    link = library.clone / "Movies" / "Linked (2020)"
+    if not link_dir(link, external):
+        pytest.skip("this host cannot create a directory link")
+
+    result = _sweeper(library, store, Clock()).sweep()
+
+    assert result.pruned == []
+    assert os.path.lexists(external / "foreign.mkv"), "a delete outside the tree it writes"
     assert (external / "keep.mkv").is_file()
 
 

@@ -27,6 +27,7 @@ from . import (
     anime_identity,
     anime_layout,
     anime_map,
+    drift,
     expectations,
     fsutil,
     posters,
@@ -278,11 +279,16 @@ def _run_sync(
             sweeper = LivenessSweeper(
                 settings, store, Linker(settings.link_mode), dry_run=effective_dry_run
             )
-            swept = sweeper.sweep(grace_s=0.0, force_tree=True)
+            # A full pass starts from a timer as often as from a person, so the
+            # clone-tree walk keeps its own schedule here; a bare `sweep` is the
+            # way to ask for it now.
+            swept = sweeper.sweep(grace_s=0.0, force_tree=False)
             for path in swept.pruned:
                 lines.append(f"  pruned {path} (source gone)")
             for error in swept.errors:
                 lines.append(f"  warning: {error}")
+            if swept.tree_continues:
+                lines.append(f"  {_tree_continues(swept)}")
 
         folds = _complete_folds(settings, store, effective_dry_run)
         lines += _fold_lines(folds, dry_run=effective_dry_run)
@@ -385,6 +391,30 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     return _run_sync(args, dry_run=True, list_ops=True, trigger="plan", all_ops=True)
 
 
+def _cmd_drift(args: argparse.Namespace) -> int:
+    """Answer "did anything move while I was down" without planning or writing."""
+    settings = _load(args)
+    database = settings.state_dir / "mediaforge.db"
+    store = _open_store(settings) if database.is_file() else None
+    try:
+        rows = drift.measure(settings, store)
+    finally:
+        if store is not None:
+            store.close()
+    lines = [
+        f"{row.root_id:<9} {row.state:<10} {row.reason}".rstrip() for row in rows
+    ]
+    _emit(
+        args,
+        {
+            "roots": drift.as_states(rows),
+            "reasons": {row.root_id: row.reason for row in rows if row.reason},
+        },
+        lines,
+    )
+    return EXIT_OK
+
+
 def _sweep_payload(result: SweepResult, *, dry_run: bool) -> dict[str, Any]:
     return {
         "dry_run": dry_run,
@@ -393,12 +423,25 @@ def _sweep_payload(result: SweepResult, *, dry_run: bool) -> dict[str, Any]:
         "kept_titles": list(result.kept),
         "libraries": sorted(result.libraries),
         "paused_roots": sorted(result.paused_roots),
+        "tree": {
+            "walked": result.tree_walked,
+            "links": result.tree_links,
+            "continues": result.tree_continues,
+        },
     }
 
 
+def _tree_continues(result: SweepResult) -> str:
+    return (
+        f"clone-tree walk examined {result.tree_links} entries and continues "
+        "on the next sweep"
+    )
+
+
 def _sweep_lines(result: SweepResult, *, grace: float) -> list[str]:
+    tree = _tree_continues(result) if result.tree_continues else ""
     if not result.pruned and not result.errors and not result.paused_roots and not result.kept:
-        return ["no dangling entries"]
+        return [tree] if tree else ["no dangling entries"]
     lines = [f"pruned {path} (source gone)" for path in result.pruned]
     lines += [f"warning: {error}" for error in result.errors]
     lines += [f"kept {entry}" for entry in result.kept]
@@ -407,6 +450,8 @@ def _sweep_lines(result: SweepResult, *, grace: float) -> list[str]:
             f"pruning paused for {root_id}: its path is not readable, so nothing under "
             "it is removed until it comes back"
         )
+    if tree:
+        lines.append(tree)
     return lines
 
 
@@ -425,18 +470,22 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
 
     dry_run = True if args.dry_run else (False if args.apply else settings.dry_run)
     grace = settings.liveness_grace_s if args.grace is None else max(0.0, args.grace)
+    # A person typing `sweep` wants the tree repaired now; a timer asking every
+    # 30 s must defer to the tree pass's own schedule instead of walking 16 000
+    # entries each time.
+    force_tree = not args.tree_due
     try:
         sweeper = LivenessSweeper(
             settings, store, Linker(settings.link_mode), dry_run=dry_run
         )
-        result = sweeper.sweep(grace_s=grace, force_tree=True)
+        result = sweeper.sweep(grace_s=grace, force_tree=force_tree)
         # A one-shot run has no earlier observation to compare against, so the
         # first pass can only start the clock. Waiting the window once is what
         # makes the command actually able to prune, and it is bounded by the
         # configured grace (2 s by default).
         if grace > 0 and sweeper.pending:
             _stop_event().wait(grace)
-            result = sweeper.sweep(grace_s=grace, force_tree=True)
+            result = sweeper.sweep(grace_s=grace, force_tree=force_tree)
         folds = _complete_folds(settings, store, dry_run)
         lines = [f"media-forge {__version__}  {'dry run' if dry_run else 'apply'}"]
         lines += _sweep_lines(result, grace=grace)
@@ -1636,7 +1685,7 @@ def build_parser() -> argparse.ArgumentParser:
     sync.add_argument(
         "--full",
         action="store_true",
-        help="also run the clone-tree sweep, which repairs dangling links",
+        help="also run the clone-tree sweep when its schedule says it is due",
     )
     sync.add_argument("--trigger", default="manual", help=argparse.SUPPRESS)
     sync.add_argument(
@@ -1647,6 +1696,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sync.set_defaults(func=_cmd_sync)
 
+    drift_cmd = sub.add_parser(
+        "drift", help="print which roots changed since the database last recorded them"
+    )
+    common(drift_cmd, sources=False)
+    drift_cmd.set_defaults(func=_cmd_drift)
+
     sweep = sub.add_parser("sweep", help="remove dangling entries once")
     common(sweep)
     sweep.add_argument("--dry-run", action="store_true", help="force a dry run")
@@ -1656,6 +1711,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         help="seconds a source must stay missing (default: MF_LIVENESS_GRACE_SECONDS)",
+    )
+    sweep.add_argument(
+        "--tree-due",
+        action="store_true",
+        help="walk the clone tree only when its own schedule says it is due "
+        "(a bare `sweep` walks it now)",
     )
     sweep.set_defaults(func=_cmd_sweep)
 

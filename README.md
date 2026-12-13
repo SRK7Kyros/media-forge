@@ -89,9 +89,10 @@ nothing says `unchanged` and touches neither the disk nor the database.
 | `mediaforge init` | create the clone tree, state dir and a `.env` from `example.env` |
 | `mediaforge plugins` | show every plugin and the score it gives each source root |
 | `mediaforge plan` | print the entire diff — writes nothing |
-| `mediaforge sync` | reconcile once (`--dry-run`, `--apply`, `--full` also sweeps) |
-| `mediaforge sweep` | remove dangling entries once (`--grace`, `--dry-run`) |
+| `mediaforge sync` | reconcile once (`--dry-run`, `--apply`, `--full` also sweeps, when the tree pass is due) |
+| `mediaforge sweep` | remove dangling entries once (`--grace`, `--tree-due`, `--dry-run`) |
 | `mediaforge daemon` | run sync/sweep on a clock, from filesystem events (`watch` is the old name) |
+| `mediaforge drift` | which roots disagree with the signature the last reconcile recorded - the daemon's first-tick question, and it writes nothing |
 | `mediaforge status` | state, libraries, last run |
 | `mediaforge verify` | prove the clone tree matches the database |
 | `mediaforge jellyfin-check` | print Jellyfin's library ids, every location of each, and any listed path that no longer resolves |
@@ -292,10 +293,19 @@ start otherwise rather than silently falling back to a copy.
   sweep runs every `MF_LIVENESS_INTERVAL_SECONDS` (default 30 s, `0` disables it)
   for anything the events missed. A series folder that empties out loses its
   `tvshow.nfo` and its directory in the same sweep. A second, slower pass walks
-  the clone tree every `MF_ORPHAN_SCAN_INTERVAL_SECONDS` (default 60 s, `0`
+  the clone tree every `MF_ORPHAN_SCAN_INTERVAL_SECONDS` (default 6 h, `0`
   disables it) and removes dangling links no database row explains - a restored
   state database, a run killed between the link and its row - and clears a folder
-  NFO left in a title folder that holds nothing else.
+  NFO left in a title folder that holds nothing else. That pass keeps its schedule
+  in the database rather than in the process, so the 30 s children the daemon
+  spawns do not walk the tree each; it stops after
+  `MF_ORPHAN_SCAN_BUDGET_ENTRIES` links (default 2000, `0` = no limit) and resumes
+  from there on the next sweep, and it runs early only when the journal holds a run
+  that began after the last completed walk and never finished. An entry a database
+  row still names belongs to the first pass, which owns the grace window; one with
+  no row at all is removed the first time a walk sees it. `mediaforge sweep` walks
+  the tree now (`--tree-due` defers to the schedule instead), because a person
+  typing the command is asking for the repair, not for a timer.
 - `hardlink` - an NTFS hard link: same inode, no bytes copied either, but the
   data stays on disk until every name is gone. Same volume only.
 
@@ -355,8 +365,15 @@ can run by hand.
    idle sweep asks the child for the configured window instead, so a delete whose
    event never arrived is still pruned, just later.
 
-Startup is a full pass by design: a restart must reconcile whatever changed while
-the daemon was down, without waiting for an event that will never arrive.
+Startup is a comparison, not a full pass. Every reconcile records the root's `stat`
+signature, so the first tick asks `mediaforge drift` what disagrees with that record
+and syncs only those roots; a tree that did not move while the daemon was down spawns
+no child at all. The answer comes from a child because the supervisor opens no
+database, and an answer it cannot get (no database yet, an unreadable root, a failed
+probe) falls back to the full pass the old first tick ran unconditionally. The walk
+happens after `MF_STARTUP_DELAY_SECONDS` (default 120 s, `0` off), so a boot does not
+add a second scan on top of Jellyfin's and Defender's, and daemon children run
+`BELOW_NORMAL_PRIORITY_CLASS` so a reconcile loses to whatever the user is doing.
 
 **One arrival, one regeneration.** A settled root is one `sync --source` run, so a
 title that drops three episodes at once is planned, linked, given its art and

@@ -68,6 +68,22 @@ class PollingWatcher:
             return
         state.armed_at = now
 
+    def note_change(self, root_id: str, now: float | None = None) -> None:
+        """Arm a root for a change measured against the database, not an event.
+
+        :meth:`arm` drops anything inside ``startup_grace_s``, deliberately: a
+        burst of events caused by starting the process is not a change. This call
+        is the opposite case - the root differs from the signature the last
+        reconcile recorded - which can only be known right after a start and must
+        not be thrown away by the same grace window.
+        """
+        if self._started_at is None:
+            self.start()
+        state = self._states.get(root_id)
+        if state is None:
+            return
+        state.armed_at = self._monotonic() if now is None else now
+
     def poll(self, signatures: Mapping[str, str]) -> list[str]:
         """Feed signatures for the roots that must be polled, return the ready ones.
 

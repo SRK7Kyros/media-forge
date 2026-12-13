@@ -186,6 +186,11 @@ class SqliteStateStore:
     # ── meta ────────────────────────────────────────────────────────────────
 
     def set_meta(self, key: str, value: str) -> None:
+        # Opening the store must not write when nothing changes: `drift` opens it
+        # on every daemon start to read one column, and that read should not take
+        # the write lock a reconcile may be holding.
+        if self.get_meta(key) == value:
+            return
         self._conn.execute(
             "INSERT INTO schema_meta(key, value) VALUES(?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -394,6 +399,14 @@ class SqliteStateStore:
             ),
         )
         self._conn.commit()
+
+    def unfinished_runs_since(self, ts: int) -> int:
+        """Runs that began after ``ts`` and never reached ``finish_run``."""
+        row = self._conn.execute(
+            "SELECT count(*) FROM run WHERE finished_ts IS NULL AND started_ts > ?",
+            (ts,),
+        ).fetchone()
+        return int(row[0] or 0)
 
     def log_attempt(
         self, run_id: int, op: Op, result: str, detail: str, ts: int

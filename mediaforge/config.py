@@ -61,6 +61,9 @@ class Settings:
     min_gap_s: float
     full_scan_interval_s: float
     startup_grace_s: float
+    #: seconds the daemon waits after it starts before its first tick, so a boot
+    #: does not race Jellyfin's own scan, Defender and the boot I/O. 0 = off.
+    startup_delay_s: float
     supervisor_pid: int
     dry_run: bool
     prune_enabled: bool
@@ -69,6 +72,9 @@ class Settings:
     liveness_interval_s: float
     liveness_grace_s: float
     orphan_scan_interval_s: float
+    #: how many clone links one tree pass examines before stopping, so a timer
+    #: can never hold a slow disk for the whole walk. 0 = no limit.
+    orphan_scan_budget_entries: int
     state_dir: Path
     log_dir: Path
     log_level: str
@@ -288,6 +294,7 @@ def load_settings(repo: Path | None = None, environ: Mapping[str, str] | None = 
         min_gap_s=_float(env, "MF_MIN_GAP_SECONDS", 30.0),
         full_scan_interval_s=_float(env, "MF_SCAN_FULL_INTERVAL_SECONDS", 21600.0),
         startup_grace_s=_float(env, "MF_STARTUP_GRACE_SECONDS", 60.0),
+        startup_delay_s=_float(env, "MF_STARTUP_DELAY_SECONDS", 120.0),
         supervisor_pid=int(_float(env, "MF_SUPERVISOR_PID", 0.0)),
         dry_run=_bool(env, "MF_DRY_RUN", False),
         prune_enabled=_bool(env, "MF_PRUNE_ENABLED", True),
@@ -295,7 +302,8 @@ def load_settings(repo: Path | None = None, environ: Mapping[str, str] | None = 
         link_mode=_get(env, "MF_LINK_MODE", "symlink").strip().lower(),
         liveness_interval_s=_float(env, "MF_LIVENESS_INTERVAL_SECONDS", 30.0),
         liveness_grace_s=_float(env, "MF_LIVENESS_GRACE_SECONDS", 2.0),
-        orphan_scan_interval_s=_float(env, "MF_ORPHAN_SCAN_INTERVAL_SECONDS", 60.0),
+        orphan_scan_interval_s=_float(env, "MF_ORPHAN_SCAN_INTERVAL_SECONDS", 21600.0),
+        orphan_scan_budget_entries=_int(env, "MF_ORPHAN_SCAN_BUDGET_ENTRIES", 2000),
         state_dir=state_dir,
         log_dir=log_dir,
         log_level=_get(env, "MF_LOG_LEVEL", "INFO").strip().upper(),
@@ -341,6 +349,10 @@ def validate(settings: Settings) -> tuple[str, ...]:
             "MF_LIVENESS_INTERVAL_SECONDS, MF_LIVENESS_GRACE_SECONDS and "
             "MF_ORPHAN_SCAN_INTERVAL_SECONDS must not be negative."
         )
+    if settings.orphan_scan_budget_entries < 0:
+        raise ConfigError("MF_ORPHAN_SCAN_BUDGET_ENTRIES must not be negative (0 walks on).")
+    if settings.startup_delay_s < 0:
+        raise ConfigError("MF_STARTUP_DELAY_SECONDS must not be negative (0 turns it off).")
     if not settings.sources:
         raise ConfigError("No sources configured: set at least one MF_SOURCE_<ROOT_ID>.")
 

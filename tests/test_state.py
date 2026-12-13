@@ -52,6 +52,15 @@ def test_migrations_run_once_and_record_the_version(store: SqliteStateStore) -> 
     assert store.get_meta("schema_version") == str(SCHEMA_VERSION)
 
 
+def test_setting_the_same_meta_again_writes_nothing(store: SqliteStateStore) -> None:
+    """``drift`` opens the store on every daemon start, and a read must stay a read."""
+    before = store._conn.total_changes  # noqa: SLF001 - the counter is the claim
+    store.set_meta("schema_version", str(SCHEMA_VERSION))
+    assert store._conn.total_changes == before  # noqa: SLF001
+    store.set_meta("schema_version", "something else")
+    assert store._conn.total_changes == before + 1  # noqa: SLF001
+
+
 def test_root_and_plugin_choice_round_trip(store: SqliteStateStore) -> None:
     store.upsert_root("shows", r"D:\Shows\streaming-community")
     store.set_plugin_choice("shows", "streaming_community", 1.0, "because", 100)

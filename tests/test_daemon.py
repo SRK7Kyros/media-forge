@@ -90,12 +90,26 @@ class Runner:
         return self.codes.pop(0) if self.codes else EXIT_OK
 
 
+class Probe:
+    """Stands in for ``mediaforge drift``: the answer, or ``None`` for no answer."""
+
+    def __init__(self, answer: dict[str, str] | None = None) -> None:
+        self.answer = answer
+        self.calls = 0
+
+    def __call__(self) -> dict[str, str] | None:
+        self.calls += 1
+        return self.answer
+
+
 def _daemon(
     tmp_path: Path,
     clock: Clock,
     *,
     codes: tuple[int, ...] = (),
     library: Fixture | None = None,
+    probe: Probe | None = None,
+    sleeper=None,  # noqa: ANN001 - the daemon's injected wait
     **overrides: object,
 ) -> tuple[Daemon, Runner, dict[str, str]]:
     library = library or build_library(tmp_path)
@@ -107,6 +121,7 @@ def _daemon(
         "liveness_interval_s": 30.0,
         "liveness_grace_s": 2.0,
         "startup_grace_s": 0.0,
+        "startup_delay_s": 0.0,
     }
     options.update(overrides)
     settings = replace(library.settings, **options)
@@ -117,6 +132,10 @@ def _daemon(
         runner=runner,
         logger=logging.getLogger("mediaforge"),
         event_source=FakeSource(),
+        # No answer is the default on purpose: a fresh state directory is the case
+        # that must still reconcile everything, and the tests below say so.
+        signature_probe=probe or Probe(None),
+        sleeper=sleeper,
         clock=clock,
     )
     daemon.scanner = FakeScanner(signatures)
@@ -126,9 +145,90 @@ def _daemon(
 # ── the loop ────────────────────────────────────────────────────────────────
 
 
-def test_the_first_tick_is_a_full_pass(tmp_path: Path) -> None:
-    """A restart reconciles everything without waiting for an event."""
+def test_a_first_tick_that_cannot_answer_runs_the_full_pass_as_before(tmp_path: Path) -> None:
+    """No database, an unreadable root, a probe that failed: reconcile everything."""
     daemon, runner, _ = _daemon(tmp_path, Clock())
+    daemon.tick()
+    assert runner.calls == [("sync", "--full")]
+
+
+def test_a_restart_against_recorded_signatures_spawns_nothing(tmp_path: Path) -> None:
+    """The tree did not move while we were down, so there is nothing to run.
+
+    The old first tick was a full pass by design, which asked Jellyfin to rescan
+    the whole library at every boot whether anything had changed or not.
+    """
+    probe = Probe({"shows": "unchanged", "anime": "unchanged"})
+    daemon, runner, _ = _daemon(tmp_path, Clock(), probe=probe, liveness_interval_s=0)
+    daemon.tick()
+    assert probe.calls == 1
+    assert runner.calls == []
+
+
+def test_the_first_tick_syncs_only_the_root_that_changed(tmp_path: Path) -> None:
+    """A change is still settled before it is reconciled: the file may be mid-write."""
+    clock = Clock()
+    probe = Probe({"shows": "changed", "anime": "unchanged"})
+    daemon, runner, _ = _daemon(tmp_path, clock, probe=probe, liveness_interval_s=0)
+    daemon.tick()
+    assert runner.calls == []
+    clock.advance(11)
+    daemon.tick()
+    assert runner.calls == [("sync", "--source", "shows")]
+
+
+def test_an_unanswered_root_is_not_read_as_unchanged(tmp_path: Path) -> None:
+    """A root the comparison could not answer falls back to the full pass.
+
+    Reading a missing answer as "nothing happened" is the one failure this whole
+    change could introduce, so the missing root is named and nothing is skipped.
+    """
+    probe = Probe({"shows": "unchanged"})
+    daemon, runner, _ = _daemon(tmp_path, Clock(), probe=probe)
+    daemon.tick()
+    assert runner.calls == [("sync", "--full")]
+
+
+def test_the_startup_delay_is_spent_once_before_anything_is_read(tmp_path: Path) -> None:
+    """A boot is the worst moment to add I/O, and the wait comes before the walk."""
+    clock = Clock()
+    probe = Probe({"shows": "unchanged", "anime": "unchanged"})
+    seen: list[tuple[float, int]] = []
+
+    def sleeper(seconds: float) -> None:
+        seen.append((seconds, probe.calls))
+
+    daemon, runner, _ = _daemon(
+        tmp_path,
+        clock,
+        startup_delay_s=120.0,
+        sleeper=sleeper,
+        probe=probe,
+        liveness_interval_s=0,
+    )
+    daemon.tick()
+    daemon.tick()
+    assert seen == [(120.0, 0)]
+    assert runner.calls == []
+
+
+def test_a_zero_startup_delay_waits_for_nothing(tmp_path: Path) -> None:
+    seen: list[float] = []
+    daemon, runner, _ = _daemon(
+        tmp_path, Clock(), startup_delay_s=0.0, sleeper=seen.append, liveness_interval_s=0
+    )
+    daemon.tick()
+    assert seen == []
+    assert runner.calls == [("sync", "--full")]
+
+
+def test_the_six_hour_full_pass_is_still_armed(tmp_path: Path) -> None:
+    clock = Clock()
+    probe = Probe({"shows": "unchanged", "anime": "unchanged"})
+    daemon, runner, _ = _daemon(tmp_path, clock, probe=probe, liveness_interval_s=0)
+    daemon.tick()
+    assert runner.calls == []
+    clock.advance(21600)
     daemon.tick()
     assert runner.calls == [("sync", "--full")]
 
@@ -138,14 +238,15 @@ def test_an_idle_sweep_runs_on_its_own_clock(tmp_path: Path) -> None:
     daemon, runner, _ = _daemon(tmp_path, clock)
     daemon.tick()  # full pass
     daemon.tick()  # the idle sweep is due at startup
-    # No event scheduled this one, so the child applies the window itself.
-    assert runner.calls[-1] == ("sweep",)
+    # No event scheduled this one, so the child applies the window itself; the
+    # clone-tree walk is not this child's to run on every tick, so it says so.
+    assert runner.calls[-1] == ("sweep", "--tree-due")
     clock.advance(29)
     daemon.tick()
-    assert runner.calls.count(("sweep",)) == 1
+    assert runner.calls.count(("sweep", "--tree-due")) == 1
     clock.advance(2)
     daemon.tick()
-    assert runner.calls.count(("sweep",)) == 2
+    assert runner.calls.count(("sweep", "--tree-due")) == 2
 
 
 def test_a_changed_signature_syncs_only_that_root(tmp_path: Path) -> None:
@@ -191,7 +292,7 @@ def test_a_delete_waits_the_grace_window_before_sweeping(tmp_path: Path) -> None
     assert runner.calls == []  # the EVENT is not the pruning decision
     clock.advance(1)
     daemon.tick()
-    assert runner.calls == [("sweep", "--grace", "0")]
+    assert runner.calls == [("sweep", "--grace", "0", "--tree-due")]
 
 
 def test_an_idle_sweep_does_not_swallow_a_scheduled_one(tmp_path: Path) -> None:
@@ -211,11 +312,11 @@ def test_an_idle_sweep_does_not_swallow_a_scheduled_one(tmp_path: Path) -> None:
     daemon.absorb((Event(EventKind.DELETED, "shows"),))  # schedules one at t+5
     clock.advance(3)
     daemon.tick()  # the idle clock, not the window
-    assert runner.calls == [("sweep",)]
+    assert runner.calls == [("sweep", "--tree-due")]
 
     clock.advance(2)
     daemon.tick()  # the window has passed, so this one prunes now
-    assert runner.calls[-1] == ("sweep", "--grace", "0")
+    assert runner.calls[-1] == ("sweep", "--grace", "0", "--tree-due")
 
 
 def test_an_overflow_forces_a_full_pass_and_a_sweep(tmp_path: Path) -> None:
@@ -230,7 +331,7 @@ def test_an_overflow_forces_a_full_pass_and_a_sweep(tmp_path: Path) -> None:
     assert runner.calls == [("sync", "--full")]
     clock.advance(2)  # the sweep waits the window, like a delete
     daemon.tick()
-    assert runner.calls[-1] == ("sweep", "--grace", "0")
+    assert runner.calls[-1] == ("sweep", "--grace", "0", "--tree-due")
 
 
 def test_a_failing_root_backs_off_instead_of_spinning(tmp_path: Path) -> None:
@@ -392,6 +493,43 @@ def test_the_child_runs_the_same_checkout(tmp_path: Path, monkeypatch) -> None:
     assert "--root" in cmd and "--apply" in cmd
     assert cmd[3:5] == ["sync", "--source"]
     assert seen["cwd"] == str(library.settings.repo_root)
+
+
+def test_the_probe_asks_a_child_named_drift(tmp_path: Path, monkeypatch) -> None:
+    """The comparison is a command you can type, because the daemon opens nothing."""
+    library = build_library(tmp_path)
+    seen: dict[str, object] = {}
+
+    def fake_run(cmd, cwd=None, check=False, **kwargs):  # noqa: ANN001 - subprocess.run's shape
+        seen["cmd"] = cmd
+        return SimpleNamespace(
+            returncode=0,
+            stdout='{"roots": {"shows": "changed", "anime": "unchanged"}, "reasons": {}}',
+            stderr="",
+        )
+
+    monkeypatch.setattr(daemon_module.subprocess, "run", fake_run)
+    answer = daemon_module.SubprocessSignatureProbe(library.settings)()
+    assert answer == {"shows": "changed", "anime": "unchanged"}
+    assert seen["cmd"][3:5] == ["drift", "--json"]
+
+
+@pytest.mark.parametrize(
+    "done",
+    [
+        SimpleNamespace(returncode=1, stdout="", stderr="config: MF_CLONE_ROOT"),
+        SimpleNamespace(returncode=0, stdout="shows  123 files  unchanged\n", stderr=""),
+        SimpleNamespace(returncode=0, stdout='{"other": 1}', stderr=""),
+    ],
+    ids=["child-failed", "not-json", "no-roots-key"],
+)
+def test_a_probe_without_a_usable_answer_says_nothing(tmp_path: Path, monkeypatch, done) -> None:
+    """``None`` is the only failure shape: the caller must fall back, not skip."""
+    library = build_library(tmp_path)
+    monkeypatch.setattr(
+        daemon_module.subprocess, "run", lambda *a, **k: done  # noqa: ARG005 - shape
+    )
+    assert daemon_module.SubprocessSignatureProbe(library.settings)() is None
 
 
 def test_the_supervisor_holds_no_state_and_takes_no_lock() -> None:

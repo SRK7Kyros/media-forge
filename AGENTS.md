@@ -46,8 +46,9 @@ the source in place. **Never call, restore or re-implement that tool.**
 | `mediaforge/reconciler.py` | executes `Op`s; journaled, row-before-syscall |
 | `mediaforge/events.py` | OS events as *hints* (watchdog); a share root is polled instead |
 | `mediaforge/watcher.py` | the arm/settle/min-gap gate: an event or a signature arms a root |
-| `mediaforge/daemon.py` | the loop: decides *when*, spawns `mediaforge sync`/`sweep` children; owns the per-state-dir process mutex and stops when its supervisor pid is gone |
-| `mediaforge/liveness.py` | prunes entries whose source is gone, on its own clock |
+| `mediaforge/daemon.py` | the loop: decides *when*, spawns `mediaforge sync`/`sweep` children; its first tick reconciles only the roots `drift` says changed (a full pass when no signature was recorded), after `MF_STARTUP_DELAY_SECONDS`; owns the per-state-dir process mutex and stops when its supervisor pid is gone |
+| `mediaforge/drift.py` | a root's recorded `stat` signature vs one walk taken now; answers the first tick and writes nothing |
+| `mediaforge/liveness.py` | prunes entries whose source is gone, on its own clock; the clone-tree pass keeps a budgeted, resumable schedule in the database |
 | `mediaforge/jellyfin_audit.py` | Jellyfin's location list vs the clone root, and paths that no longer resolve |
 | `mediaforge/posters.py` | `posters`: the art Jellyfin reads from the clone (title, season and episode files), from a metadata mirror first and TMDB only for what the mirror lacks |
 | `mediaforge/state.py` | SQLite: provenance, NFO hashes, run journal, lock |
@@ -314,12 +315,24 @@ the source in place. **Never call, restore or re-implement that tool.**
   window is what keeps a downloader's delete-and-recreate from flapping the mirror.
 - **The chain must not depend on the database remembering the entry.** The row
   sweep answers "does this row's source still exist"; a second pass walks the clone
-  tree every `MF_ORPHAN_SCAN_INTERVAL_SECONDS` (default 60 s) and removes a
+  tree every `MF_ORPHAN_SCAN_INTERVAL_SECONDS` (default 6 h) and removes a
   dangling link whose target is under a source root even when no row explains it -
   after a restored `mediaforge.db`, or a run killed between the link and its row.
   It is also the only thing that clears a `movie.nfo` left in a title folder whose
   rows were pruned by a process that then died. Provenance there is the link's own
-  target, never its absence from the table.
+  target, never its absence from the table. **Its schedule lives in the database,
+  not in the process**: the daemon starts a `sweep` child every 30 s, and a
+  per-process clock made every one of them walk all 16 566 entries of the clone
+  (6.9 s warm each on this host, minutes cold on a 5400-rpm disk). `sweep` now
+  walks only when `orphan_scan_next_ts` says so, stops after
+  `MF_ORPHAN_SCAN_BUDGET_ENTRIES` links (default 2000) and resumes from
+  `orphan_scan_cursor`, and wakes early only for a run that began after
+  `orphan_scan_done_ts` and never finished. A link a row still names is left to
+  the row pass, because the grace window a downloader's delete-and-recreate needs
+  is that pass's; a rowless one is removed the first time a walk sees it, since
+  the process that would have remembered a first sighting does not outlive the
+  command. `sync --full` and the daemon defer to that clock; a bare `sweep` walks
+  now, and `sweep --tree-due` is how a timer says "only if due".
 - **A source root that is not readable suspends pruning for everything under it.**
   An unplugged drive reads exactly like "every file was deleted", and 1 100 rows
   would be dropped (and every library marked dirty) before anyone noticed. The

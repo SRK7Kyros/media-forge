@@ -100,6 +100,9 @@ def test_sync_full_reports_the_sweep_in_its_payload(tmp_path: Path, monkeypatch,
         "kept_titles": [],
         "libraries": [],
         "paused_roots": [],
+        # A dry run writes nothing, so nothing has recorded a schedule and the
+        # first pass is due. An empty clone has no links to examine.
+        "tree": {"walked": True, "links": 0, "continues": False},
     }
 
 
@@ -131,6 +134,57 @@ def test_a_config_that_cannot_work_exits_two(monkeypatch, tmp_path: Path, capsys
     monkeypatch.setenv("MF_PLUGIN_DIR", str(tmp_path / "plugins"))
     assert main(["sweep", "--root", str(tmp_path), "--apply"]) == EXIT_CONFIG
     assert "MF_SOURCE_" in capsys.readouterr().err
+
+
+@requires_symlinks
+def test_drift_answers_from_the_recorded_signature_without_a_full_pass(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """A restart's question, answered on a real tree: what moved while we were down.
+
+    The comparison must read the record the last reconcile wrote and one walk
+    taken now - no plan, no write, no library refresh - and name only the root
+    whose files changed.
+    """
+    library = build_library(tmp_path)
+    root = _use(monkeypatch, library)
+
+    assert main(["drift", "--root", root, "--json"]) == EXIT_OK
+    assert json.loads(capsys.readouterr().out)["roots"] == {
+        "shows": "unknown",
+        "anime": "unknown",
+    }
+
+    assert main(["sync", "--root", root, "--apply"]) == EXIT_OK
+    capsys.readouterr()
+
+    assert main(["drift", "--root", root, "--json"]) == EXIT_OK
+    assert json.loads(capsys.readouterr().out)["roots"] == {
+        "shows": "unchanged",
+        "anime": "unchanged",
+    }
+
+    write(library.anime / "Nana (ITA) (2006)" / "Nana (ITA) (2006) - 002.mp4")
+    assert main(["drift", "--root", root, "--json"]) == EXIT_OK
+    assert json.loads(capsys.readouterr().out)["roots"] == {
+        "shows": "unchanged",
+        "anime": "changed",
+    }
+
+
+@requires_symlinks
+def test_drift_is_not_used_as_a_dry_run(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Asking the question must not answer it: nothing under the clone moves."""
+    library = build_library(tmp_path)
+    root = _use(monkeypatch, library)
+    assert main(["sync", "--root", root, "--apply"]) == EXIT_OK
+    capsys.readouterr()
+    clone_before = sorted(p for p in library.clone.rglob("*"))
+
+    assert main(["drift", "--root", root]) == EXIT_OK
+
+    assert "unchanged" in capsys.readouterr().out
+    assert sorted(p for p in library.clone.rglob("*")) == clone_before
 
 
 def test_watch_is_still_the_old_name_for_the_daemon() -> None:

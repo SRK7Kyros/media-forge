@@ -15,6 +15,23 @@ Two passes answer the same question from both sides:
   by hand. Without it, "the source disappeared" only heals while the database
   remembers it.
 
+The row pass is one ``exists`` per row and stays cheap (measured 0.4 s for 5 915
+rows). The tree pass is the expensive one - 16 566 entries on the clone here, and
+on a 5400-rpm disk the cost of walking them cold is what made a sweep take
+minutes - so it does not run on the liveness clock at all:
+
+* its schedule lives in the database (``orphan_scan_next_ts``), not in this
+  object, so every ``sweep`` child a daemon spawns does not start by walking the
+  whole tree the way a per-process clock made it do;
+* it stops after ``MF_ORPHAN_SCAN_BUDGET_ENTRIES`` links and remembers where it
+  stopped, so one tick can never hold the disk for longer than one chunk;
+* it also wakes early when the journal shows a run that began after the last
+  completed walk and never finished - the one shape that leaves a link with no
+  row to explain it;
+* an entry a row still names is the row pass's decision, so the grace window that
+  absorbs a downloader's delete-and-recreate stays with it, and an entry with no
+  row at all is removed the first time a walk sees it.
+
 Pruning is suspended for any source root whose path is not readable right now:
 an unplugged drive reads exactly like "every file was deleted", and that
 difference must never be guessed in the destructive direction.
@@ -28,7 +45,7 @@ from __future__ import annotations
 import logging
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -44,6 +61,16 @@ logger = logging.getLogger("mediaforge.liveness")
 
 FOLDER_NFOS = ("movie.nfo", "tvshow.nfo", "season.nfo")
 
+#: When the tree pass is next due, and when it last finished a whole walk. Both
+#: are wall-clock seconds in ``state_meta``: a monotonic clock means nothing
+#: across the process boundary between two ``sweep`` children.
+ORPHAN_SCAN_NEXT = "orphan_scan_next_ts"
+ORPHAN_SCAN_DONE = "orphan_scan_done_ts"
+
+#: Where a walk that stopped on its budget left off, so the next one continues
+#: instead of starting over. Empty means "at the beginning".
+ORPHAN_SCAN_CURSOR = "orphan_scan_cursor"
+
 
 @dataclass(slots=True)
 class SweepResult:
@@ -52,6 +79,9 @@ class SweepResult:
     kept: list[str] = field(default_factory=list)
     libraries: set[str] = field(default_factory=set)
     paused_roots: set[str] = field(default_factory=set)
+    tree_walked: bool = False
+    tree_links: int = 0
+    tree_continues: bool = False
 
     @property
     def changed(self) -> bool:
@@ -83,8 +113,7 @@ class LivenessSweeper:
         self._clock = clock
         self._wall = wall
         self._missing_since: dict[str, float] = {}
-        self._orphan_missing_since: dict[str, float] = {}
-        self._next_tree_sweep = 0.0
+        self._next_tree: float | None = None
         self._run_id: int | None = None
         self._kept_cache: dict[str, tuple[Path, ...]] = {}
 
@@ -129,7 +158,7 @@ class LivenessSweeper:
         for key in [key for key in self._missing_since if key not in seen]:
             del self._missing_since[key]
 
-        walked = self._tree_sweep(now, available, result, grace_s=grace, force=force_tree)
+        walked = self._tree_sweep(available, result, force=force_tree)
 
         if self._run_id is not None:
             self.store.finish_run(
@@ -138,7 +167,11 @@ class LivenessSweeper:
                 "partial" if result.errors else "ok",
                 int(self._wall()),
             )
-        if (result.pruned or walked) and not self.dry_run:
+        # A chunked walk has not seen the whole tree yet, so only a completed one
+        # may run the folder pass - otherwise every 30 s tick walked the library
+        # a second time.
+        healed = result.tree_walked and not result.tree_continues
+        if (result.pruned or healed) and not self.dry_run:
             libraries = result.libraries | walked
             self._prune_folder_nfos(libraries)
             prune_empty_library_dirs(self.settings, libraries)
@@ -147,7 +180,7 @@ class LivenessSweeper:
     @property
     def pending(self) -> int:
         """Entries seen missing but still inside the grace window."""
-        return len(self._missing_since) + len(self._orphan_missing_since)
+        return len(self._missing_since)
 
     def _available_roots(self, result: SweepResult) -> dict[str, bool]:
         """Whether each source root can be read right now.
@@ -196,30 +229,46 @@ class LivenessSweeper:
 
     def _tree_sweep(
         self,
-        now: float,
         available: Mapping[str, bool],
         result: SweepResult,
         *,
-        grace_s: float,
         force: bool = False,
     ) -> set[str]:
         """Walk the clone tree for dangling links no database row explains.
 
-        A readlink per entry costs about 0.1 s for a library of 1 100 links, so
-        this runs on its own clock rather than on every liveness tick. It is the
-        only pass that can heal a disappearance the database has forgotten, and
-        the only one that can clear a ``movie.nfo`` left in a title folder whose
-        rows were pruned by an earlier process that then died.
+        A row explains every entry this tool writes, so this pass only heals the
+        shapes the rows cannot: a link whose run died before recording it, or a
+        database restored from a copy older than the tree. That is why it keeps
+        its own, much slower schedule and stops on a budget instead of walking
+        16 000 entries on every liveness tick of a 5400-rpm disk.
+
+        An entry with no row gets no grace window: the window exists to absorb a
+        downloader replacing a file it already mirrored, which is a row's shape.
+        A rowless link is either stale or will be re-planned by the next sync,
+        and a grace here would have to outlive the ``sweep`` child that saw it.
         """
-        interval = self.settings.orphan_scan_interval_s
-        if not force and (interval <= 0 or now < self._next_tree_sweep):
+        if not self._tree_due(force):
             return set()
-        self._next_tree_sweep = now + interval
+        wall = self._wall()
+        # Counted, not a path: a walk that stops after N links must resume after
+        # the same N, whatever the tree's own order happens to be.
+        skip = int(self.store.get_meta(ORPHAN_SCAN_CURSOR) or 0)
+        budget = self.settings.orphan_scan_budget_entries
+        # Booked before the walk, not after: a walk that is killed half way must
+        # not come back on the next tick as if nothing had happened.
+        self._schedule(wall + self.settings.orphan_scan_interval_s)
         roots = [
             source.path
             for source in self.settings.sources
             if available.get(source.root_id, True)
         ]
+        # An entry a row still names is the row pass's decision, and that pass
+        # owns the grace window a downloader's delete-and-recreate needs. Without
+        # this, the tree walk would unlink a file the moment its source blinked,
+        # in the same sweep that the row pass was still waiting out.
+        tracked = {
+            fsutil.normalise(row.target_path) for row in self.store.iter_links()
+        }
         # A title on another volume is a link target outside its source root;
         # its own real path is what the clone link names, so it has to be one of
         # the roots this pass recognises as "this tool's entry". Only a title
@@ -235,44 +284,113 @@ class LivenessSweeper:
                 and fsutil.normalise(probe.target) != fsutil.normalise(probe.logical)
             )
         walked: set[str] = set()
-        seen: set[str] = set()
+        position = 0
+        examined = 0
+        continues = False
         for library in sorted(self.settings.library_dirs):
             base = self.settings.clone_root / self.settings.library_dirs[library]
             if not base.is_dir():
                 continue
             walked.add(library)
-            for dirpath, dirnames, filenames in os.walk(base):
-                # Never walk through a link in the clone tree: the entries
-                # beyond it are not this tool's, and unlinking them would be a
-                # delete outside the tree it writes.
-                dirnames[:] = [
-                    name
-                    for name in dirnames
-                    if not fsutil.is_reparse_point(Path(dirpath) / name)
-                ]
-                for name in filenames:
-                    path = Path(dirpath) / name
-                    if not fsutil.is_symlink(path):
-                        continue
-                    key = fsutil.normalise(path)
-                    seen.add(key)
-                    if os.path.exists(str(path)):
-                        self._orphan_missing_since.pop(key, None)
-                        continue
-                    target = fsutil.link_target(path)
-                    if target is None:
-                        continue
-                    if not any(fsutil.is_within(target, root) for root in roots):
-                        continue
-                    first_seen = self._orphan_missing_since.setdefault(key, now)
-                    if now - first_seen < grace_s:
-                        continue
-                    self._prune_orphan(path, library, target, result)
-                    self._orphan_missing_since.pop(key, None)
+            for path in self._clone_links(base):
+                if position < skip:
+                    position += 1
+                    continue
+                if budget > 0 and examined >= budget:
+                    continues = True
+                    break
+                position += 1
+                examined += 1
+                if fsutil.normalise(path) in tracked or os.path.exists(str(path)):
+                    continue
+                target = fsutil.link_target(path)
+                if target is None:
+                    continue
+                if not any(fsutil.is_within(target, root) for root in roots):
+                    continue
+                self._prune_orphan(path, library, target, result)
+            if continues:
+                break
 
-        for key in [key for key in self._orphan_missing_since if key not in seen]:
-            del self._orphan_missing_since[key]
+        result.tree_walked = True
+        result.tree_links = examined
+        result.tree_continues = continues
+        if continues:
+            self._remember(ORPHAN_SCAN_CURSOR, position)
+            # Immediately due: the next sweep continues from here, so a bounded
+            # walk still covers the tree in a few ticks instead of a few days.
+            self._schedule(wall)
+            return walked
+        self._remember(ORPHAN_SCAN_CURSOR, "")
+        self._remember(ORPHAN_SCAN_DONE, wall)
+        self._schedule(wall + self.settings.orphan_scan_interval_s)
         return walked
+
+    def _remember(self, key: str, value: float | str) -> None:
+        """Record the tree pass's own bookkeeping - never during a dry run."""
+        if not self.dry_run:
+            self.store.set_meta(key, str(value))
+
+    def _schedule(self, next_ts: float) -> None:
+        """When the tree pass is due next: in this run now, on disk unless dry."""
+        self._next_tree = next_ts
+        if not self.dry_run:
+            self.store.set_meta(ORPHAN_SCAN_NEXT, str(next_ts))
+
+    def _tree_due(self, force: bool) -> bool:
+        """Whether the tree pass may walk now.
+
+        Three witnesses, and no fourth: the schedule, a run that died after the
+        last completed walk, or a caller that forced it. Everything else - a
+        deleted file, a replaced one, a folder that went away - arrives as a row
+        whose source no longer exists, and the row pass already answers that.
+        """
+        if force:
+            return True
+        interval = self.settings.orphan_scan_interval_s
+        if interval <= 0:
+            return False
+        next_ts = self._next_tree
+        if next_ts is None:
+            next_ts = float(self.store.get_meta(ORPHAN_SCAN_NEXT) or 0.0)
+        if self._wall() >= next_ts:
+            return True
+        done = float(self.store.get_meta(ORPHAN_SCAN_DONE) or 0.0)
+        return self.store.unfinished_runs_since(int(done)) > 0
+
+    def _clone_links(self, base: Path) -> Iterator[Path]:
+        """Every link under ``base`` in the same order on every run.
+
+        ``os.walk`` returns names, so asking whether each of the ten thousand
+        files Jellyfin owns is a link costs one ``lstat`` each; a ``scandir``
+        entry already carries that answer from the directory read. Sorted names
+        are what lets a budgeted walk resume: the same tree yields the same
+        sequence, so "skip the first N" names the same entry next time.
+        """
+        stack = [base]
+        while stack:
+            directory = stack.pop()
+            try:
+                with os.scandir(directory) as listing:
+                    entries = sorted(listing, key=lambda entry: entry.name)
+            except OSError:
+                continue
+            below: list[Path] = []
+            for entry in entries:
+                try:
+                    if entry.is_symlink():
+                        yield Path(entry.path)
+                        continue
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+                # Never walk through a link in the clone tree: the entries beyond
+                # it are not this tool's, and unlinking them would be a delete
+                # outside the tree it writes.
+                if not fsutil.is_reparse_point(Path(entry.path)):
+                    below.append(Path(entry.path))
+            stack.extend(reversed(below))
 
     def _prune_orphan(
         self, path: Path, library: str, target: Path, result: SweepResult

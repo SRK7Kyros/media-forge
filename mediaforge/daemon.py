@@ -20,6 +20,13 @@ Three layers decide *when*, and the order matters:
    silent: an overflow, an event the OS never delivered, a share that emits
    nothing at all.
 
+A fourth input answers the one question a restart cannot avoid: what moved while
+the daemon was down. The first tick compares each root's stored signature with one
+walk taken now (``mediaforge drift``, in a child, so this process still opens no
+database) and syncs only the roots that disagree - a restart used to be a full
+pass by design, which asked Jellyfin to rescan the whole library at boot whether
+anything had changed or not.
+
 A delete event schedules the sweep one grace window later instead of reacting to
 it, which is what keeps a downloader's delete-and-recreate from flapping the
 mirror - the decision the old one-second liveness loop made ten times a minute.
@@ -29,6 +36,7 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import json
 import logging
 import os
 import subprocess
@@ -40,6 +48,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .config import Settings
+from .drift import CHANGED, UNCHANGED
 from .events import Event, EventKind, EventSource, make_event_source
 from .exitcodes import EXIT_CONFIG, EXIT_LOCKED, EXIT_OK
 from .scan import ScanError, Scanner
@@ -67,6 +76,13 @@ HINT_NAMES_IN_LOG = 6
 
 #: How often a supervised daemon asks whether its supervisor still exists.
 SUPERVISOR_CHECK_S = 5.0
+
+#: Children run below normal priority on Windows. A reconcile pass competes with
+#: Jellyfin's own scan, Defender and whatever the user is doing, and the disk
+#: queue at boot is what made a full pass feel broken.
+CHILD_CREATIONFLAGS = (
+    getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) if os.name == "nt" else 0
+)
 
 SYNCHRONIZE = 0x00100000
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -279,6 +295,21 @@ class Runner(Protocol):
     def __call__(self, argv: tuple[str, ...]) -> int: ...
 
 
+def command(
+    settings: Settings, argv: tuple[str, ...], extra_args: tuple[str, ...] = ()
+) -> list[str]:
+    """The argv of a child: the same interpreter, checkout and ``.env`` as here."""
+    return [
+        sys.executable,
+        "-m",
+        "mediaforge",
+        *argv,
+        "--root",
+        str(settings.repo_root),
+        *extra_args,
+    ]
+
+
 class SubprocessRunner:
     """Runs the verb against the same checkout and ``.env`` as the daemon."""
 
@@ -294,20 +325,12 @@ class SubprocessRunner:
         self.logger = logger
 
     def __call__(self, argv: tuple[str, ...]) -> int:
-        cmd = [
-            sys.executable,
-            "-m",
-            "mediaforge",
-            *argv,
-            "--root",
-            str(self.settings.repo_root),
-            *self.extra_args,
-        ]
+        cmd = command(self.settings, argv, self.extra_args)
         if argv[0] == "sync":
             # `status` prints the trigger of the last run, so a run started here
             # must not be recorded as "manual" - "who did this" is the first
             # question asked of a journal.
-            cmd += ("--trigger", "daemon")
+            cmd += ["--trigger", "daemon"]
         if self.logger is not None:
             self.logger.info("$ %s", " ".join(cmd[1:]))
         try:
@@ -319,6 +342,7 @@ class SubprocessRunner:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                creationflags=CHILD_CREATIONFLAGS,
             )
         except OSError as exc:
             if self.logger is not None:
@@ -348,6 +372,68 @@ class SubprocessRunner:
                 self.logger.info("%s | %s", verb, text)
 
 
+class SignatureProbe(Protocol):
+    """Answers which roots changed since the database last recorded them."""
+
+    def __call__(self) -> dict[str, str] | None: ...
+
+
+class SubprocessSignatureProbe:
+    """Asks a child - ``mediaforge drift`` - rather than opening the database here.
+
+    The daemon holds no state on purpose: it opens no database, takes no lock and
+    imports no reconciler, so that every log line names a command you can run by
+    hand. The comparison is exactly that command.
+
+    ``None`` means the question could not be answered (a child that failed, output
+    that is not the expected shape). The caller must then do what the daemon
+    always did at startup - a full pass - because "no answer" is not "unchanged".
+    """
+
+    def __init__(self, settings: Settings, *, logger: logging.Logger | None = None) -> None:
+        self.settings = settings
+        self.logger = logger
+
+    def __call__(self) -> dict[str, str] | None:
+        cmd = command(self.settings, ("drift", "--json"))
+        if self.logger is not None:
+            self.logger.debug("$ %s", " ".join(cmd[1:]))
+        try:
+            done = subprocess.run(  # noqa: S603 - argv, never a shell
+                cmd,
+                cwd=str(self.settings.repo_root),
+                check=False,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=CHILD_CREATIONFLAGS,
+            )
+        except OSError as exc:
+            if self.logger is not None:
+                self.logger.error("could not start drift: %s", exc)
+            return None
+        if self.logger is not None and done.stderr:
+            for line in done.stderr.splitlines():
+                if line.strip():
+                    self.logger.debug("drift | %s", line.strip())
+        if done.returncode != EXIT_OK:
+            if self.logger is not None:
+                self.logger.error("drift exited %d", done.returncode)
+            return None
+        try:
+            payload = json.loads(done.stdout)
+            roots = {str(root_id): str(state) for root_id, state in payload["roots"].items()}
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            if self.logger is not None:
+                self.logger.error("drift printed no usable answer: %s", exc)
+            return None
+        if self.logger is not None:
+            for root_id, reason in (payload.get("reasons") or {}).items():
+                self.logger.debug("drift | %s: %s", root_id, reason)
+        return roots
+
+
 @dataclass(slots=True)
 class DaemonStats:
     syncs: int = 0
@@ -368,6 +454,8 @@ class Daemon:
         stop: threading.Event | None = None,
         event_source: EventSource | None = None,
         watcher: PollingWatcher | None = None,
+        signature_probe: SignatureProbe | None = None,
+        sleeper=None,
         clock=time.monotonic,
     ) -> None:
         self.settings = settings
@@ -375,6 +463,10 @@ class Daemon:
         self.logger = logger
         self.stop = stop or threading.Event()
         self.clock = clock
+        self.signature_probe = signature_probe or SubprocessSignatureProbe(
+            settings, logger=logger
+        )
+        self.sleeper = sleeper or self.stop.wait
         self.sources = {source.root_id: source for source in settings.sources}
         self.root_ids = tuple(self.sources)
         self.source = event_source or make_event_source(
@@ -395,8 +487,11 @@ class Daemon:
         self.next_poll = 0.0
         self.next_sweep = 0.0
         self.sweep_at: float | None = None
-        self.next_full = 0.0
-        self.full_wanted = True
+        self._started = False
+        #: The first tick asks what changed while we were down instead of running
+        #: a full pass blind. ``full_wanted`` is the fallback, not the default.
+        self.next_full = self._now() + self._full_interval()
+        self.full_wanted = False
         self.full_not_before = 0.0
         self.full_backoff = 0.0
         self._failed_scans: set[str] = set()
@@ -455,7 +550,13 @@ class Daemon:
         return EXIT_OK
 
     def tick(self) -> None:
-        """Do whatever is due, in priority order: full pass, sync, sweep."""
+        """Do whatever is due, in priority order: startup check, full pass, sync, sweep."""
+        if not self._started:
+            self._startup_delay()
+            if self.stop.is_set():
+                return
+            self._startup_reconcile()
+            self._started = True
         now = self._now()
         if (self.full_wanted or now >= self.next_full) and now >= self.full_not_before:
             self.full_wanted = False
@@ -605,6 +706,65 @@ class Daemon:
                 self.gate.arm(root_id)
                 self._retry[root_id] = (failures, FOREVER)
 
+    def _startup_delay(self) -> None:
+        """Spend the boot window once, before anything is walked or spawned.
+
+        A boot is the worst moment to add I/O: Jellyfin is starting its own scan,
+        Defender is scanning what the downloader just wrote and Windows is still
+        loading drivers. Nothing here is urgent to the second, and
+        ``MF_STARTUP_DELAY_SECONDS=0`` turns it off.
+        """
+        delay = self.settings.startup_delay_s
+        if delay <= 0:
+            return
+        self.logger.info(
+            "startup: first tick in %.0fs (MF_STARTUP_DELAY_SECONDS)", delay
+        )
+        self.sleeper(delay)
+
+    def _startup_reconcile(self) -> None:
+        """Compare each root with its recorded signature instead of syncing blind.
+
+        Unchanged: no child at all. Changed: that root alone, through the ordinary
+        settle gate, because a file may still be being written. No answer (no
+        database, an unreadable root, a probe that failed): the full pass this
+        used to run unconditionally - the fallback has to be the old behaviour,
+        never a silent "nothing happened".
+        """
+        observed = self.signature_probe()
+        if observed is None:
+            self._want_full("the recorded signatures could not be read")
+            return
+        unanswered = [
+            root_id
+            for root_id in self.root_ids
+            if observed.get(root_id) not in (CHANGED, UNCHANGED)
+        ]
+        if unanswered:
+            self._want_full(f"no recorded signature for {', '.join(unanswered)}")
+            return
+        changed = [root_id for root_id in self.root_ids if observed[root_id] == CHANGED]
+        if not changed:
+            self.logger.info(
+                "startup: %d root(s) match their recorded signature; nothing to run",
+                len(self.root_ids),
+            )
+            return
+        for root_id in changed:
+            self.gate.note_change(root_id)
+        self.logger.info(
+            "startup: %s changed since the recorded scan; syncing %s once settled",
+            ", ".join(changed),
+            "it" if len(changed) == 1 else "them",
+        )
+
+    def _want_full(self, reason: str) -> None:
+        self.logger.warning(
+            "startup: %s; running a full pass, as before", reason
+        )
+        self.full_wanted = True
+        self.full_not_before = 0.0
+
     def _run_full(self) -> None:
         self.stats.full_passes += 1
         if self._run(("sync", "--full")) == EXIT_OK:
@@ -632,8 +792,14 @@ class Daemon:
         self.next_sweep = self._now() + self.settings.liveness_interval_s
         # A scheduled sweep has already waited the window; an idle one asks the
         # child for the configured window, and the child waits it only when there
-        # is something to wait for.
-        argv = ("sweep",) if windowed else ("sweep", "--grace", "0")
+        # is something to wait for. `--tree-due` keeps the clone-tree walk on its
+        # own schedule: without it every one of these 30 s children walked all
+        # 16 000 entries of the clone, which is what kept a 5400-rpm disk busy.
+        argv = (
+            ("sweep", "--tree-due")
+            if windowed
+            else ("sweep", "--grace", "0", "--tree-due")
+        )
         self._run(argv)
 
     def _run(self, argv: tuple[str, ...]) -> int:
