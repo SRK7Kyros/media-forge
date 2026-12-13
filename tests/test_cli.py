@@ -13,9 +13,10 @@ from pathlib import Path
 
 import pytest
 
-from mediaforge.cli import _cmd_daemon, build_parser, main
-from mediaforge.exitcodes import EXIT_CONFIG, EXIT_OK
-from mediaforge.state import SqliteStateStore
+from mediaforge.cli import _cmd_daemon, _sweep_lines, build_parser, main
+from mediaforge.exitcodes import EXIT_CONFIG, EXIT_LOCKED, EXIT_OK
+from mediaforge.liveness import SweepResult
+from mediaforge.state import SingleInstanceLock, SqliteStateStore
 
 from .conftest import Fixture, build_library, make_env, requires_symlinks, write
 
@@ -93,17 +94,73 @@ def test_sync_full_reports_the_sweep_in_its_payload(tmp_path: Path, monkeypatch,
 
     payload = json.loads(capsys.readouterr().out)
     assert payload["dry_run"] is True
-    assert payload["sweep"] == {
-        "dry_run": True,
-        "pruned": [],
-        "errors": [],
-        "kept_titles": [],
-        "libraries": [],
-        "paused_roots": [],
-        # A dry run writes nothing, so nothing has recorded a schedule and the
-        # first pass is due. An empty clone has no links to examine.
-        "tree": {"walked": True, "links": 0, "continues": False},
+    sweep = payload["sweep"]
+    assert sweep["dry_run"] is True
+    assert sweep["pruned"] == []
+    assert sweep["errors"] == []
+    assert sweep["kept_titles"] == []
+    assert sweep["libraries"] == []
+    assert sweep["paused_roots"] == []
+    # A dry run writes nothing, so nothing has recorded a schedule and the
+    # first pass is due. An empty clone has no links to examine.
+    tree = sweep["tree"]
+    assert tree["walked"] is True
+    assert tree["links"] == 0
+    assert tree["continues"] is False
+    assert set(tree) == {
+        "walked",
+        "links",
+        "continues",
+        "seconds",
+        "ops",
+        "ops_by_library",
+        "ops_per_second",
     }
+    assert tree["ops"] is None or tree["ops"] >= 0
+
+
+def test_a_sweep_skips_rather_than_queues_while_a_writer_holds_the_lock(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """A second pass is never queued behind a running one: it says so and exits.
+
+    The tree pass is the expensive part of a sweep, and two of them over one clone
+    is exactly what the schedule exists to prevent - so the guard is the state
+    lock, not a queue that would run the walk later anyway.
+    """
+    library = build_library(tmp_path)
+    root = _use(monkeypatch, library)
+    holder = SingleInstanceLock(library.state / "mediaforge.lock")
+    assert holder.acquire() is True
+    try:
+        assert main(["sweep", "--root", root, "--apply", "--grace", "0"]) == EXIT_LOCKED
+    finally:
+        holder.release()
+
+    assert "another mediaforge holds" in capsys.readouterr().err
+    store = SqliteStateStore(library.state / "mediaforge.db")
+    try:
+        assert store.get_meta("orphan_scan_next_ts") is None, "no walk was started"
+    finally:
+        store.close()
+
+
+def test_a_finished_walk_reports_its_operation_count() -> None:
+    result = SweepResult(tree_walked=True, tree_links=12, tree_seconds=2.0, tree_ops=400)
+
+    assert _sweep_lines(result, grace=0) == [
+        "no dangling entries",
+        "clone-tree walk examined 12 entries (400 file operations, 200/s over 2.0 s)",
+    ]
+
+
+def test_a_walk_without_a_counter_says_only_what_it_saw() -> None:
+    result = SweepResult(tree_walked=True, tree_links=12, tree_seconds=2.0)
+
+    assert _sweep_lines(result, grace=0) == [
+        "no dangling entries",
+        "clone-tree walk examined 12 entries",
+    ]
 
 
 def test_a_superseded_duplicate_is_counted_in_the_summary_line(

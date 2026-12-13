@@ -289,6 +289,8 @@ def _run_sync(
                 lines.append(f"  warning: {error}")
             if swept.tree_continues:
                 lines.append(f"  {_tree_continues(swept)}")
+            elif swept.tree_walked:
+                lines.append(f"  {_tree_finished(swept)}")
 
         folds = _complete_folds(settings, store, effective_dry_run)
         lines += _fold_lines(folds, dry_run=effective_dry_run)
@@ -427,31 +429,64 @@ def _sweep_payload(result: SweepResult, *, dry_run: bool) -> dict[str, Any]:
             "walked": result.tree_walked,
             "links": result.tree_links,
             "continues": result.tree_continues,
+            "seconds": round(result.tree_seconds, 3),
+            "ops": result.tree_ops,
+            "ops_by_library": dict(result.tree_ops_by_library),
+            "ops_per_second": _ops_per_second(result),
         },
     }
 
 
-def _tree_continues(result: SweepResult) -> str:
+def _ops_per_second(result: SweepResult) -> int | None:
+    if result.tree_ops is None or result.tree_seconds <= 0:
+        return None
+    return int(result.tree_ops / result.tree_seconds)
+
+
+def _tree_cost(result: SweepResult) -> str:
+    rate = _ops_per_second(result)
+    if result.tree_ops is None or rate is None:
+        return ""
     return (
-        f"clone-tree walk examined {result.tree_links} entries and continues "
+        f"{result.tree_ops:,} file operations, {rate:,}/s over "
+        f"{result.tree_seconds:.1f} s"
+    )
+
+
+def _tree_continues(result: SweepResult) -> str:
+    cost = _tree_cost(result)
+    measured = f" ({cost})" if cost else ""
+    return (
+        f"clone-tree walk examined {result.tree_links} entries{measured} and continues "
         "on the next sweep"
     )
 
 
+def _tree_finished(result: SweepResult) -> str:
+    if not result.tree_walked:
+        return ""
+    cost = _tree_cost(result)
+    measured = f" ({cost})" if cost else ""
+    return f"clone-tree walk examined {result.tree_links} entries{measured}"
+
+
 def _sweep_lines(result: SweepResult, *, grace: float) -> list[str]:
-    tree = _tree_continues(result) if result.tree_continues else ""
-    if not result.pruned and not result.errors and not result.paused_roots and not result.kept:
-        return [tree] if tree else ["no dangling entries"]
-    lines = [f"pruned {path} (source gone)" for path in result.pruned]
-    lines += [f"warning: {error}" for error in result.errors]
-    lines += [f"kept {entry}" for entry in result.kept]
-    for root_id in sorted(result.paused_roots):
-        lines.append(
-            f"pruning paused for {root_id}: its path is not readable, so nothing under "
-            "it is removed until it comes back"
-        )
-    if tree:
-        lines.append(tree)
+    lines: list[str] = []
+    if result.pruned or result.errors or result.paused_roots or result.kept:
+        lines += [f"pruned {path} (source gone)" for path in result.pruned]
+        lines += [f"warning: {error}" for error in result.errors]
+        lines += [f"kept {entry}" for entry in result.kept]
+        for root_id in sorted(result.paused_roots):
+            lines.append(
+                f"pruning paused for {root_id}: its path is not readable, so nothing under "
+                "it is removed until it comes back"
+            )
+    else:
+        lines.append("no dangling entries")
+    if result.tree_continues:
+        lines.append(_tree_continues(result))
+    elif result.tree_walked:
+        lines.append(_tree_finished(result))
     return lines
 
 

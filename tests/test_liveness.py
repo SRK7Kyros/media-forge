@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from mediaforge import fsutil
+from mediaforge import liveness as liveness_module
 from mediaforge.linker import Linker
 from mediaforge.liveness import LivenessSweeper
 from mediaforge.reconciler import prune_empty_library_dirs
@@ -35,7 +36,14 @@ class Clock:
 
 def _sweeper(library: Fixture, store: SqliteStateStore, clock: Clock) -> LivenessSweeper:
     """One fake clock for both, so a test advances the schedule and the grace window."""
-    return LivenessSweeper(library.settings, store, Linker(), clock=clock, wall=clock)
+    return LivenessSweeper(
+        library.settings,
+        store,
+        Linker(),
+        clock=clock,
+        wall=clock,
+        sleeper=clock.advance,
+    )
 
 
 def test_a_deleted_source_prunes_the_entry_after_the_grace_window(
@@ -201,6 +209,51 @@ def test_a_dangling_link_with_no_row_is_still_swept(pipeline, library: Fixture) 
     assert "movies" in [name for name, _ in store.dirty_entries()]
 
 
+def test_a_rowless_link_into_a_title_on_another_volume_is_still_pruned(
+    pipeline, library: Fixture, tmp_path: Path
+) -> None:
+    """The title probe still names the volume, but only for a link that needs it."""
+    pipe, store = pipeline
+    external = tmp_path / "external-volume"
+    write(external / "Linked (2020) 1080p.mkv")
+    if not link_dir(library.source("shows") / "Linked (2020)", external):
+        pytest.skip("this host cannot create a directory link")
+
+    pipe.sync(trigger="first", root_ids=("shows",))
+    source = external / "Linked (2020) 1080p.mkv"
+    target = library.clone / "Movies" / "Linked (2020)" / "Linked (2020).mkv"
+    assert os.path.islink(target)
+
+    source.unlink()
+    store.delete_link(fsutil.normalise(source))
+    result = _sweeper(library, store, Clock()).sweep()
+
+    assert fsutil.normalise(target) in result.pruned
+    assert not fsutil.exists(target)
+
+
+def test_a_clean_tree_pass_does_not_probe_the_source_titles(
+    pipeline, library: Fixture, monkeypatch
+) -> None:
+    """Probing every title is ~34 000 file operations: not paid when nothing dangles."""
+    pipe, store = pipeline
+    pipe.sync(trigger="first")
+    calls: list[str] = []
+    real = liveness_module.probe_title_dirs
+
+    def counted(source, exclude_globs):
+        calls.append(str(source))
+        return real(source, exclude_globs)
+
+    monkeypatch.setattr(liveness_module, "probe_title_dirs", counted)
+
+    result = _sweeper(library, store, Clock()).sweep()
+
+    assert result.tree_walked is True
+    assert result.pruned == []
+    assert calls == [], "a tree with nothing dangling must not read the source side"
+
+
 def test_the_tree_pass_leaves_a_healthy_link_alone(pipeline, library: Fixture) -> None:
     pipe, store = pipeline
     pipe.sync(trigger="first")
@@ -313,6 +366,109 @@ def test_a_run_that_never_finished_wakes_the_tree_pass_early(
     assert after.tree_walked is False, "one old crash must not wake every later sweep"
 
 
+def test_the_tree_pass_reports_the_file_operations_it_issued(
+    pipeline, library: Fixture
+) -> None:
+    """A pass that must run says what it cost: operations, per library, not bytes."""
+    pipe, store = pipeline
+    pipe.sync(trigger="first")
+    clock = Clock()
+    readings = iter(range(0, 100_000, 100))
+    sweeper = LivenessSweeper(
+        library.settings,
+        store,
+        Linker(),
+        clock=clock,
+        wall=clock,
+        sleeper=clock.advance,
+        op_counter=lambda: next(readings),
+    )
+
+    result = sweeper.sweep(grace_s=0.0)
+
+    assert result.tree_walked is True
+    assert result.tree_ops_by_library, "one number per library the walk entered"
+    assert set(result.tree_ops_by_library.values()) == {100}
+    assert result.tree_ops == 100 * len(result.tree_ops_by_library)
+    assert result.tree_seconds >= 0
+
+
+def test_a_platform_without_an_operation_counter_reports_no_number(
+    pipeline, library: Fixture
+) -> None:
+    """Unknown is not zero: a walk that cannot be measured claims no figure."""
+    pipe, store = pipeline
+    pipe.sync(trigger="first")
+    clock = Clock()
+    sweeper = LivenessSweeper(
+        library.settings,
+        store,
+        Linker(),
+        clock=clock,
+        wall=clock,
+        sleeper=clock.advance,
+        op_counter=lambda: None,
+    )
+
+    result = sweeper.sweep(grace_s=0.0)
+
+    assert result.tree_walked is True
+    assert result.tree_ops is None
+    assert result.tree_ops_by_library == {}
+
+
+def test_the_tree_pass_stops_at_its_time_budget_and_resumes(pipeline, library: Fixture) -> None:
+    """A wall-clock cap, not a link count: the disk owns the slow variable."""
+    pipe, store = pipeline
+    pipe.sync(trigger="first")
+    total = _count_links(library.clone)
+    settings = replace(
+        library.settings,
+        orphan_scan_budget_entries=0,
+        orphan_scan_max_seconds=2.0,
+        orphan_scan_links_per_second=4.0,
+    )
+    clock = Clock()
+    sweeper = LivenessSweeper(
+        settings, store, Linker(), clock=clock, wall=clock, sleeper=clock.advance
+    )
+
+    first = sweeper.sweep(grace_s=0.0)
+
+    assert total > 8, "the fixture must outlast the time budget for this to prove anything"
+    assert first.tree_continues is True
+    assert first.tree_links == 8, "2 s at a declared 4 links/s is 8 links, then stop"
+    assert store.get_meta("orphan_scan_cursor") == "8"
+
+    second = sweeper.sweep(grace_s=0.0)
+
+    assert second.tree_walked is True, "the next tick continues instead of restarting"
+    assert second.tree_links == total - 8
+
+
+def test_the_tree_pass_paces_itself_to_the_declared_rate(pipeline, library: Fixture) -> None:
+    """The pass declares an op rate; the wall time follows from the link count."""
+    pipe, store = pipeline
+    pipe.sync(trigger="first")
+    total = _count_links(library.clone)
+    settings = replace(
+        library.settings,
+        orphan_scan_max_seconds=0.0,
+        orphan_scan_links_per_second=10.0,
+    )
+    clock = Clock()
+    sweeper = LivenessSweeper(
+        settings, store, Linker(), clock=clock, wall=clock, sleeper=clock.advance
+    )
+    started = clock.now
+
+    result = sweeper.sweep(grace_s=0.0)
+
+    assert result.tree_links == total
+    assert result.tree_continues is False
+    assert clock.now - started == pytest.approx(total / 10.0)
+
+
 def test_one_walk_covers_the_tree_over_several_budgeted_ticks(
     pipeline, library: Fixture
 ) -> None:
@@ -322,7 +478,9 @@ def test_one_walk_covers_the_tree_over_several_budgeted_ticks(
     total = _count_links(library.clone)
     settings = replace(library.settings, orphan_scan_budget_entries=1)
     clock = Clock()
-    sweeper = LivenessSweeper(settings, store, Linker(), clock=clock, wall=clock)
+    sweeper = LivenessSweeper(
+        settings, store, Linker(), clock=clock, wall=clock, sleeper=clock.advance
+    )
 
     walked = ticks = 0
     while True:

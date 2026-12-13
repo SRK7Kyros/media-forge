@@ -322,17 +322,19 @@ the source in place. **Never call, restore or re-implement that tool.**
   rows were pruned by a process that then died. Provenance there is the link's own
   target, never its absence from the table. **Its schedule lives in the database,
   not in the process**: the daemon starts a `sweep` child every 30 s, and a
-  per-process clock made every one of them walk all 16 566 entries of the clone
-  (6.9 s warm each on this host, minutes cold on a 5400-rpm disk). `sweep` now
-  walks only when `orphan_scan_next_ts` says so, stops after
-  `MF_ORPHAN_SCAN_BUDGET_ENTRIES` links (default 2000) and resumes from
-  `orphan_scan_cursor`, and wakes early only for a run that began after
-  `orphan_scan_done_ts` and never finished. A link a row still names is left to
+  per-process clock made every one of them walk all 16 566 entries of the clone.
+  `sweep` now walks only when `orphan_scan_next_ts` says so, within a declared
+  budget - `MF_ORPHAN_SCAN_BUDGET_ENTRIES` links (2000),
+  `MF_ORPHAN_SCAN_MAX_SECONDS` (60), `MF_ORPHAN_SCAN_LINKS_PER_SECOND` (200) -
+  resumes from `orphan_scan_cursor`, and wakes early only for a run that began
+  after `orphan_scan_done_ts` and never finished; a second sweep that meets one
+  running exits 4 rather than queueing. A link a row still names is left to
   the row pass, because the grace window a downloader's delete-and-recreate needs
   is that pass's; a rowless one is removed the first time a walk sees it, since
   the process that would have remembered a first sighting does not outlive the
   command. `sync --full` and the daemon defer to that clock; a bare `sweep` walks
-  now, and `sweep --tree-due` is how a timer says "only if due".
+  now, and `sweep --tree-due` is how a timer says "only if due". Operation counts
+  and how to re-measure them: `docs/sweep-budget.md`.
 - **A source root that is not readable suspends pruning for everything under it.**
   An unplugged drive reads exactly like "every file was deleted", and 1 100 rows
   would be dropped (and every library marked dirty) before anyone noticed. The

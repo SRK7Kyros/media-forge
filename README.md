@@ -299,9 +299,16 @@ start otherwise rather than silently falling back to a copy.
   NFO left in a title folder that holds nothing else. That pass keeps its schedule
   in the database rather than in the process, so the 30 s children the daemon
   spawns do not walk the tree each; it stops after
-  `MF_ORPHAN_SCAN_BUDGET_ENTRIES` links (default 2000, `0` = no limit) and resumes
+  `MF_ORPHAN_SCAN_BUDGET_ENTRIES` links (default 2000, `0` = no limit), after
+  `MF_ORPHAN_SCAN_MAX_SECONDS` (default 60, `0` = no cap) and at
+  `MF_ORPHAN_SCAN_LINKS_PER_SECOND` (default 200, `0` = no pacing) and resumes
   from there on the next sweep, and it runs early only when the journal holds a run
-  that began after the last completed walk and never finished. An entry a database
+  that began after the last completed walk and never finished. Those three are the
+  pass's declared budget, in the unit a disk charges for: measured on the live
+  clone, a whole 5 915-link walk over 16 566 entries is 4 356 file operations and
+  0.09 s warm, and the every-30 s row pass is 5 operations per row (29 575, 0.4 s).
+  A second sweep that meets one already running exits with the lock instead of
+  queueing another pass. An entry a database
   row still names belongs to the first pass, which owns the grace window; one with
   no row at all is removed the first time a walk sees it. `mediaforge sweep` walks
   the tree now (`--tree-due` defers to the schedule instead), because a person

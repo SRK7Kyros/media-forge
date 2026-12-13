@@ -75,6 +75,13 @@ class Settings:
     #: how many clone links one tree pass examines before stopping, so a timer
     #: can never hold a slow disk for the whole walk. 0 = no limit.
     orphan_scan_budget_entries: int
+    #: the longest a single tree pass may run before it stops and resumes on the
+    #: next tick. The timer may not hold the disk for longer than this. 0 = no cap.
+    orphan_scan_max_seconds: float
+    #: links examined per second, the pass's declared op rate. Each link costs a
+    #: few file operations, so this is the knob that keeps a walk inside the noise
+    #: of whatever else is writing. 0 = as fast as the disk allows.
+    orphan_scan_links_per_second: float
     state_dir: Path
     log_dir: Path
     log_level: str
@@ -304,6 +311,8 @@ def load_settings(repo: Path | None = None, environ: Mapping[str, str] | None = 
         liveness_grace_s=_float(env, "MF_LIVENESS_GRACE_SECONDS", 2.0),
         orphan_scan_interval_s=_float(env, "MF_ORPHAN_SCAN_INTERVAL_SECONDS", 21600.0),
         orphan_scan_budget_entries=_int(env, "MF_ORPHAN_SCAN_BUDGET_ENTRIES", 2000),
+        orphan_scan_max_seconds=_float(env, "MF_ORPHAN_SCAN_MAX_SECONDS", 60.0),
+        orphan_scan_links_per_second=_float(env, "MF_ORPHAN_SCAN_LINKS_PER_SECOND", 200.0),
         state_dir=state_dir,
         log_dir=log_dir,
         log_level=_get(env, "MF_LOG_LEVEL", "INFO").strip().upper(),
@@ -351,6 +360,12 @@ def validate(settings: Settings) -> tuple[str, ...]:
         )
     if settings.orphan_scan_budget_entries < 0:
         raise ConfigError("MF_ORPHAN_SCAN_BUDGET_ENTRIES must not be negative (0 walks on).")
+    if settings.orphan_scan_max_seconds < 0:
+        raise ConfigError("MF_ORPHAN_SCAN_MAX_SECONDS must not be negative (0 means no cap).")
+    if settings.orphan_scan_links_per_second < 0:
+        raise ConfigError(
+            "MF_ORPHAN_SCAN_LINKS_PER_SECOND must not be negative (0 means no pacing)."
+        )
     if settings.startup_delay_s < 0:
         raise ConfigError("MF_STARTUP_DELAY_SECONDS must not be negative (0 turns it off).")
     if not settings.sources:

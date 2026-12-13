@@ -15,8 +15,9 @@ Two passes answer the same question from both sides:
   by hand. Without it, "the source disappeared" only heals while the database
   remembers it.
 
-The row pass is one ``exists`` per row and stays cheap (measured 0.4 s for 5 915
-rows). The tree pass is the expensive one - 16 566 entries on the clone here, and
+The row pass is one ``exists`` per row and stays cheap (measured 0.4 s and
+29 575 file operations for 5 915 rows - five per row). The tree pass is the
+expensive one - 16 566 entries on the clone here, and
 on a 5400-rpm disk the cost of walking them cold is what made a sweep take
 minutes - so it does not run on the liveness clock at all:
 
@@ -49,7 +50,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import fsutil
+from . import fsops, fsutil
 from .config import Settings, SourceRoot
 from .linker import Linker
 from .models import Op
@@ -82,6 +83,12 @@ class SweepResult:
     tree_walked: bool = False
     tree_links: int = 0
     tree_continues: bool = False
+    #: File operations the walk actually issued, when the platform can count
+    #: them, and the wall time it held the disk for. ``ops_by_library`` is the
+    #: same count split the way an operator reads it: one library at a time.
+    tree_ops: int | None = None
+    tree_ops_by_library: dict[str, int] = field(default_factory=dict)
+    tree_seconds: float = 0.0
 
     @property
     def changed(self) -> bool:
@@ -105,6 +112,8 @@ class LivenessSweeper:
         dry_run: bool = False,
         clock=time.monotonic,
         wall=time.time,
+        sleeper=time.sleep,
+        op_counter=fsops.file_operations,
     ) -> None:
         self.settings = settings
         self.store = store
@@ -112,6 +121,8 @@ class LivenessSweeper:
         self.dry_run = dry_run
         self._clock = clock
         self._wall = wall
+        self._sleep = sleeper
+        self._ops = op_counter
         self._missing_since: dict[str, float] = {}
         self._next_tree: float | None = None
         self._run_id: int | None = None
@@ -262,6 +273,14 @@ class LivenessSweeper:
             for source in self.settings.sources
             if available.get(source.root_id, True)
         ]
+        # A title on another volume is a link target outside its source root;
+        # its own real path is what the clone link names, so it has to be one of
+        # the roots this pass recognises as "this tool's entry". Probing every
+        # source title is tens of thousands of file operations, so it happens
+        # only when a rowless link's target is outside the source roots - the one
+        # shape that cannot be decided without it. A pass with nothing dangling
+        # (the normal case) pays none of it.
+        title_targets: list[Path] | None = None
         # An entry a row still names is the row pass's decision, and that pass
         # owns the grace window a downloader's delete-and-recreate needs. Without
         # this, the tree walk would unlink a file the moment its source blinked,
@@ -274,24 +293,21 @@ class LivenessSweeper:
         # the roots this pass recognises as "this tool's entry". Only a title
         # that is readable right now is added: an offline one must not make its
         # dangling links prunable.
-        for source in self.settings.sources:
-            if not available.get(source.root_id, True):
-                continue
-            roots.extend(
-                probe.target
-                for probe in probe_title_dirs(source.path, self.settings.exclude_globs)
-                if probe.walkable
-                and fsutil.normalise(probe.target) != fsutil.normalise(probe.logical)
-            )
         walked: set[str] = set()
         position = 0
         examined = 0
         continues = False
+        started = self._clock()
+        max_seconds = self.settings.orphan_scan_max_seconds
+        deadline = started + max_seconds if max_seconds > 0 else None
+        rate = self.settings.orphan_scan_links_per_second
+        pace = 1.0 / rate if rate > 0 else 0.0
         for library in sorted(self.settings.library_dirs):
             base = self.settings.clone_root / self.settings.library_dirs[library]
             if not base.is_dir():
                 continue
             walked.add(library)
+            ops_before = self._ops()
             for path in self._clone_links(base):
                 if position < skip:
                     position += 1
@@ -299,22 +315,43 @@ class LivenessSweeper:
                 if budget > 0 and examined >= budget:
                     continues = True
                     break
+                if deadline is not None and examined > 0 and self._clock() >= deadline:
+                    continues = True
+                    break
                 position += 1
                 examined += 1
+                if pace > 0:
+                    # The walk's own op rate: each link costs a directory query
+                    # already paid plus one QueryInformation, and the budget is
+                    # about operations per second on a disk somebody else is
+                    # writing to, not about bytes.
+                    due = started + examined * pace
+                    wait = due - self._clock()
+                    if wait > 0:
+                        self._sleep(wait)
                 if fsutil.normalise(path) in tracked or os.path.exists(str(path)):
                     continue
                 target = fsutil.link_target(path)
                 if target is None:
                     continue
                 if not any(fsutil.is_within(target, root) for root in roots):
-                    continue
+                    if title_targets is None:
+                        title_targets = self._title_targets(available)
+                    if not any(fsutil.is_within(target, root) for root in title_targets):
+                        continue
                 self._prune_orphan(path, library, target, result)
+            ops_after = self._ops()
+            if ops_before is not None and ops_after is not None:
+                result.tree_ops_by_library[library] = ops_after - ops_before
             if continues:
                 break
 
         result.tree_walked = True
         result.tree_links = examined
         result.tree_continues = continues
+        result.tree_seconds = self._clock() - started
+        if result.tree_ops_by_library:
+            result.tree_ops = sum(result.tree_ops_by_library.values())
         if continues:
             self._remember(ORPHAN_SCAN_CURSOR, position)
             # Immediately due: the next sweep continues from here, so a bounded
@@ -357,6 +394,26 @@ class LivenessSweeper:
             return True
         done = float(self.store.get_meta(ORPHAN_SCAN_DONE) or 0.0)
         return self.store.unfinished_runs_since(int(done)) > 0
+
+    def _title_targets(self, available: Mapping[str, bool]) -> list[Path]:
+        """Real paths of title-level links on another volume.
+
+        A clone link into such a title names the volume that holds the bytes, so
+        that path has to count as one of this tool's own. Walking every source
+        title costs tens of thousands of file operations, which is why this is
+        asked only when a rowless link's target is outside every source root.
+        """
+        targets: list[Path] = []
+        for source in self.settings.sources:
+            if not available.get(source.root_id, True):
+                continue
+            targets.extend(
+                probe.target
+                for probe in probe_title_dirs(source.path, self.settings.exclude_globs)
+                if probe.walkable
+                and fsutil.normalise(probe.target) != fsutil.normalise(probe.logical)
+            )
+        return targets
 
     def _clone_links(self, base: Path) -> Iterator[Path]:
         """Every link under ``base`` in the same order on every run.
