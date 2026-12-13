@@ -72,6 +72,15 @@ ORPHAN_SCAN_DONE = "orphan_scan_done_ts"
 #: instead of starting over. Empty means "at the beginning".
 ORPHAN_SCAN_CURSOR = "orphan_scan_cursor"
 
+#: The same, for the liveness pass: the last source path it judged, so the next
+#: tick resumes after it instead of re-asking rows it already answered.
+ROW_SCAN_CURSOR = "row_scan_cursor"
+
+
+def _parent_of(row: LinkRecord) -> str:
+    """The source folder one row lives in: the unit a single directory read answers."""
+    return os.path.dirname(row.source_path) or row.source_path
+
 
 @dataclass(slots=True)
 class SweepResult:
@@ -89,6 +98,14 @@ class SweepResult:
     tree_ops: int | None = None
     tree_ops_by_library: dict[str, int] = field(default_factory=dict)
     tree_seconds: float = 0.0
+    #: The liveness pass: source folders read, rows judged, and the file
+    #: operations and wall time it cost. A folder read answers every row in it,
+    #: so the folder count - not the row count - is what the disk was charged.
+    row_folders: int = 0
+    row_entries: int = 0
+    row_continues: bool = False
+    row_ops: int | None = None
+    row_seconds: float = 0.0
 
     @property
     def changed(self) -> bool:
@@ -129,13 +146,19 @@ class LivenessSweeper:
         self._kept_cache: dict[str, tuple[Path, ...]] = {}
 
     def sweep(
-        self, *, grace_s: float | None = None, force_tree: bool = False
+        self,
+        *,
+        grace_s: float | None = None,
+        force_tree: bool = False,
+        force_rows: bool = False,
     ) -> SweepResult:
         """One pass. ``grace_s`` overrides the configured flap window.
 
         A one-shot caller (the ``sweep`` verb, ``sync --full``) has no earlier
         observation to compare against, so it either waits the window itself or
         passes ``grace_s=0`` after having waited; the daemon does the latter.
+        ``force_*`` is a person asking for the repair now, not a timer asking
+        whether it is due.
         """
         result = SweepResult()
         now = self._clock()
@@ -144,30 +167,7 @@ class LivenessSweeper:
         self._kept_cache = {}
         available = self._available_roots(result)
         sources = {source.root_id: source for source in self.settings.sources}
-        seen: set[str] = set()
-        for row in self.store.iter_links():
-            key = fsutil.normalise(row.source_path)
-            seen.add(key)
-            if not available.get(row.root_id, True):
-                self._missing_since.pop(key, None)
-                continue
-            if fsutil.exists(row.source_path):
-                self._missing_since.pop(key, None)
-                continue
-            if any(
-                fsutil.is_within(row.source_path, prefix)
-                for prefix in self._kept_prefixes(row.root_id, sources.get(row.root_id), result)
-            ):
-                self._missing_since.pop(key, None)
-                continue
-            first_seen = self._missing_since.setdefault(key, now)
-            if now - first_seen < grace:
-                continue
-            self._prune(row, result)
-            self._missing_since.pop(key, None)
-
-        for key in [key for key in self._missing_since if key not in seen]:
-            del self._missing_since[key]
+        self._row_sweep(available, sources, result, grace, now, force=force_rows)
 
         walked = self._tree_sweep(available, result, force=force_tree)
 
@@ -187,6 +187,156 @@ class LivenessSweeper:
             self._prune_folder_nfos(libraries)
             prune_empty_library_dirs(self.settings, libraries)
         return result
+
+    def _row_sweep(
+        self,
+        available: Mapping[str, bool],
+        sources: Mapping[str, SourceRoot],
+        result: SweepResult,
+        grace: float,
+        now: float,
+        *,
+        force: bool = False,
+    ) -> None:
+        """Judge a chunk of the tracked rows, one folder read at a time.
+
+        Asking "does this file still exist" per row is a seek per row: 5 915
+        rows here is 29 575 file operations every 30 s, which on a 5400-rpm disk
+        is 5 915 head movements and the one thing at boot that holds the drive.
+        One directory read answers every row that lives in it, so the pass reads
+        folders - 160 of them for the same rows, 1 950 operations - and judges a
+        declared number of entries per tick, in ``source_path`` order, so its cost
+        follows the budget and not the size of the library.
+        """
+        started = self._clock()
+        ops_before = self._ops()
+        # Rows a previous chunk found missing are re-asked first: the grace window
+        # they are waiting out is the only reason to look at them twice, and a
+        # one-shot sweep's second pass must see the rows its first pass flagged.
+        for key in list(self._missing_since):
+            row = self.store.get_link(key)
+            if row is None or not available.get(row.root_id, True):
+                self._missing_since.pop(key, None)
+                continue
+            self._judge(row, fsutil.exists(row.source_path), sources, result, grace, now)
+
+        cursor = "" if force else str(self.store.get_meta(ROW_SCAN_CURSOR) or "")
+        # A person typing `sweep` asked for the repair, not for a timer's share of
+        # the disk: that run reads every row and starts from the beginning.
+        budget = 0 if force else self.settings.liveness_budget_entries
+        page = self.store.links_by_source(after=cursor or None, limit=budget or None)
+        max_seconds = 0.0 if force else self.settings.liveness_max_seconds
+        deadline = started + max_seconds if max_seconds > 0 else None
+        rate = self.settings.liveness_entries_per_second
+        pace = 1.0 / rate if rate > 0 else 0.0
+        # Keyed by folder and read in first-seen order, so a source tree that
+        # nests a title one level deeper still costs one read per folder.
+        by_folder: dict[str, list[LinkRecord]] = {}
+        for row in page:
+            by_folder.setdefault(_parent_of(row), []).append(row)
+
+        seen: set[str] = set()
+        read = 0
+        judged = 0
+        consumed = ""
+        for parent, batch in by_folder.items():
+            if deadline is not None and judged > 0 and self._clock() >= deadline:
+                break
+            judged += len(batch)
+            if pace > 0:
+                wait = started + judged * pace - self._clock()
+                if wait > 0:
+                    self._sleep(wait)
+            names = self._folder_names(parent)
+            read += 1
+            for row in batch:
+                consumed = max(consumed, row.source_path)
+                seen.add(fsutil.normalise(row.source_path))
+                if not available.get(row.root_id, True):
+                    self._missing_since.pop(fsutil.normalise(row.source_path), None)
+                    continue
+                self._judge(
+                    row,
+                    self._listed(row.source_path, names),
+                    sources,
+                    result,
+                    grace,
+                    now,
+                )
+
+        # The pass stopped early if the page itself was cut short, or if it left
+        # part of its own page unjudged - the deadline is the only thing that can
+        # do the second.
+        stopped = bool(page) and consumed != page[-1].source_path
+        continues = stopped or (budget > 0 and len(page) >= budget)
+        result.row_folders = read
+        result.row_entries = judged
+        result.row_continues = continues
+        result.row_seconds = self._clock() - started
+        ops_after = self._ops()
+        if ops_before is not None and ops_after is not None:
+            result.row_ops = ops_after - ops_before
+        if continues:
+            self._remember(ROW_SCAN_CURSOR, consumed)
+            return
+        self._remember(ROW_SCAN_CURSOR, "")
+        # Only a pass that covered every row may forget a key: a chunk boundary is
+        # not evidence that a row went away, and forgetting one would restart its
+        # grace clock.
+        for key in [key for key in self._missing_since if key not in seen]:
+            del self._missing_since[key]
+
+    def _folder_names(self, folder: str) -> set[str] | None:
+        """Every name in one source folder, from a single directory open.
+
+        ``None`` when the folder cannot be read at all - a title on a volume that
+        is away, a permission, a transient error. Every row under it is then
+        asked directly, the way the pass always did, so an unreadable title is
+        still not an empty one.
+        """
+        try:
+            with os.scandir(folder) as entries:
+                return {entry.name for entry in entries}
+        except OSError:
+            return None
+
+    def _listed(self, path: str, names: set[str] | None) -> bool:
+        """Whether the folder's own read names this row; else ask the file itself.
+
+        A listed name is a present source without touching the file, and a name
+        the folder does not list goes through ``lexists`` anyway - the authority,
+        and the only thing that sees a case-different name on Windows.
+        """
+        if names is not None and os.path.basename(path) in names:
+            return True
+        return fsutil.exists(path)
+
+    def _judge(
+        self,
+        row: LinkRecord,
+        present: bool,
+        sources: Mapping[str, SourceRoot],
+        result: SweepResult,
+        grace: float,
+        now: float,
+    ) -> None:
+        key = fsutil.normalise(row.source_path)
+        if present:
+            self._missing_since.pop(key, None)
+            return
+        if any(
+            fsutil.is_within(row.source_path, prefix)
+            for prefix in self._kept_prefixes(
+                row.root_id, sources.get(row.root_id), result
+            )
+        ):
+            self._missing_since.pop(key, None)
+            return
+        first_seen = self._missing_since.setdefault(key, now)
+        if now - first_seen < grace:
+            return
+        self._prune(row, result)
+        self._missing_since.pop(key, None)
 
     @property
     def pending(self) -> int:

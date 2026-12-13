@@ -71,6 +71,18 @@ class Settings:
     link_mode: str
     liveness_interval_s: float
     liveness_grace_s: float
+    #: how many tracked entries one liveness pass judges before stopping, so a
+    #: 30 s tick stays a tick whatever the library's size. They are judged a
+    #: folder at a time, because one directory read answers every entry in it.
+    #: 0 = no limit.
+    liveness_budget_entries: int
+    #: the longest one liveness pass may run before it stops and resumes on the
+    #: next tick. 0 = no cap.
+    liveness_max_seconds: float
+    #: entries judged per second: the liveness pass's declared op rate, so a tick
+    #: on a disk somebody else is writing cannot become a sweep of the disk.
+    #: 0 = as fast as the disk allows.
+    liveness_entries_per_second: float
     orphan_scan_interval_s: float
     #: how many clone links one tree pass examines before stopping, so a timer
     #: can never hold a slow disk for the whole walk. 0 = no limit.
@@ -309,6 +321,11 @@ def load_settings(repo: Path | None = None, environ: Mapping[str, str] | None = 
         link_mode=_get(env, "MF_LINK_MODE", "symlink").strip().lower(),
         liveness_interval_s=_float(env, "MF_LIVENESS_INTERVAL_SECONDS", 30.0),
         liveness_grace_s=_float(env, "MF_LIVENESS_GRACE_SECONDS", 2.0),
+        liveness_budget_entries=_int(env, "MF_LIVENESS_BUDGET_ENTRIES", 15000),
+        liveness_max_seconds=_float(env, "MF_LIVENESS_MAX_SECONDS", 30.0),
+        liveness_entries_per_second=_float(
+            env, "MF_LIVENESS_ENTRIES_PER_SECOND", 500.0
+        ),
         orphan_scan_interval_s=_float(env, "MF_ORPHAN_SCAN_INTERVAL_SECONDS", 21600.0),
         orphan_scan_budget_entries=_int(env, "MF_ORPHAN_SCAN_BUDGET_ENTRIES", 2000),
         orphan_scan_max_seconds=_float(env, "MF_ORPHAN_SCAN_MAX_SECONDS", 60.0),
@@ -365,6 +382,18 @@ def validate(settings: Settings) -> tuple[str, ...]:
     if settings.orphan_scan_links_per_second < 0:
         raise ConfigError(
             "MF_ORPHAN_SCAN_LINKS_PER_SECOND must not be negative (0 means no pacing)."
+        )
+    if settings.liveness_budget_entries < 0:
+        raise ConfigError(
+            "MF_LIVENESS_BUDGET_ENTRIES must not be negative (0 judges every entry)."
+        )
+    if settings.liveness_max_seconds < 0:
+        raise ConfigError(
+            "MF_LIVENESS_MAX_SECONDS must not be negative (0 means no cap)."
+        )
+    if settings.liveness_entries_per_second < 0:
+        raise ConfigError(
+            "MF_LIVENESS_ENTRIES_PER_SECOND must not be negative (0 means no pacing)."
         )
     if settings.startup_delay_s < 0:
         raise ConfigError("MF_STARTUP_DELAY_SECONDS must not be negative (0 turns it off).")

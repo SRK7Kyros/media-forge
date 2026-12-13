@@ -425,6 +425,14 @@ def _sweep_payload(result: SweepResult, *, dry_run: bool) -> dict[str, Any]:
         "kept_titles": list(result.kept),
         "libraries": sorted(result.libraries),
         "paused_roots": sorted(result.paused_roots),
+        "rows": {
+            "folders": result.row_folders,
+            "entries": result.row_entries,
+            "continues": result.row_continues,
+            "seconds": round(result.row_seconds, 3),
+            "ops": result.row_ops,
+            "ops_per_second": _rate(result.row_ops, result.row_seconds),
+        },
         "tree": {
             "walked": result.tree_walked,
             "links": result.tree_links,
@@ -437,20 +445,25 @@ def _sweep_payload(result: SweepResult, *, dry_run: bool) -> dict[str, Any]:
     }
 
 
-def _ops_per_second(result: SweepResult) -> int | None:
-    if result.tree_ops is None or result.tree_seconds <= 0:
+def _rate(ops: int | None, seconds: float) -> int | None:
+    if ops is None or seconds <= 0:
         return None
-    return int(result.tree_ops / result.tree_seconds)
+    return int(ops / seconds)
+
+
+def _ops_per_second(result: SweepResult) -> int | None:
+    return _rate(result.tree_ops, result.tree_seconds)
+
+
+def _cost(ops: int | None, seconds: float) -> str:
+    rate = _rate(ops, seconds)
+    if ops is None or rate is None:
+        return ""
+    return f"{ops:,} file operations, {rate:,}/s over {seconds:.1f} s"
 
 
 def _tree_cost(result: SweepResult) -> str:
-    rate = _ops_per_second(result)
-    if result.tree_ops is None or rate is None:
-        return ""
-    return (
-        f"{result.tree_ops:,} file operations, {rate:,}/s over "
-        f"{result.tree_seconds:.1f} s"
-    )
+    return _cost(result.tree_ops, result.tree_seconds)
 
 
 def _tree_continues(result: SweepResult) -> str:
@@ -470,6 +483,18 @@ def _tree_finished(result: SweepResult) -> str:
     return f"clone-tree walk examined {result.tree_links} entries{measured}"
 
 
+def _row_line(result: SweepResult) -> str:
+    cost = _cost(result.row_ops, result.row_seconds)
+    measured = f" ({cost})" if cost else ""
+    text = (
+        f"liveness pass examined {result.row_entries:,} entries in "
+        f"{result.row_folders:,} folders{measured}"
+    )
+    if result.row_continues:
+        text += " and continues on the next sweep"
+    return text
+
+
 def _sweep_lines(result: SweepResult, *, grace: float) -> list[str]:
     lines: list[str] = []
     if result.pruned or result.errors or result.paused_roots or result.kept:
@@ -483,6 +508,8 @@ def _sweep_lines(result: SweepResult, *, grace: float) -> list[str]:
             )
     else:
         lines.append("no dangling entries")
+    if result.row_folders:
+        lines.append(_row_line(result))
     if result.tree_continues:
         lines.append(_tree_continues(result))
     elif result.tree_walked:
@@ -513,14 +540,16 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
         sweeper = LivenessSweeper(
             settings, store, Linker(settings.link_mode), dry_run=dry_run
         )
-        result = sweeper.sweep(grace_s=grace, force_tree=force_tree)
+        result = sweeper.sweep(grace_s=grace, force_tree=force_tree, force_rows=force_tree)
         # A one-shot run has no earlier observation to compare against, so the
         # first pass can only start the clock. Waiting the window once is what
         # makes the command actually able to prune, and it is bounded by the
         # configured grace (2 s by default).
         if grace > 0 and sweeper.pending:
             _stop_event().wait(grace)
-            result = sweeper.sweep(grace_s=grace, force_tree=force_tree)
+            result = sweeper.sweep(
+                grace_s=grace, force_tree=force_tree, force_rows=force_tree
+            )
         folds = _complete_folds(settings, store, dry_run)
         lines = [f"media-forge {__version__}  {'dry run' if dry_run else 'apply'}"]
         lines += _sweep_lines(result, grace=grace)

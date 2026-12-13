@@ -306,7 +306,13 @@ start otherwise rather than silently falling back to a copy.
   that began after the last completed walk and never finished. Those three are the
   pass's declared budget, in the unit a disk charges for: measured on the live
   clone, a whole 5 915-link walk over 16 566 entries is 4 356 file operations and
-  0.09 s warm, and the every-30 s row pass is 5 operations per row (29 575, 0.4 s).
+  0.09 s warm. The every-30 s row pass has the same three knobs
+  (`MF_LIVENESS_BUDGET_ENTRIES`, `MF_LIVENESS_MAX_SECONDS`,
+  `MF_LIVENESS_ENTRIES_PER_SECOND`, default 15000 / 30 / 500) and reads each
+  source folder once instead of asking about every row: 1 950 file operations for
+  5 915 rows, against 29 575 for one `lexists` per row, with `row_scan_cursor`
+  resuming a pass that stops. Numbers and the cold measurement:
+  `docs/sweep-budget.md`.
   A second sweep that meets one already running exits with the lock instead of
   queueing another pass. An entry a database
   row still names belongs to the first pass, which owns the grace window; one with

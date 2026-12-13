@@ -391,6 +391,7 @@ def test_the_tree_pass_reports_the_file_operations_it_issued(
     assert set(result.tree_ops_by_library.values()) == {100}
     assert result.tree_ops == 100 * len(result.tree_ops_by_library)
     assert result.tree_seconds >= 0
+    assert result.row_ops == 100, "the liveness pass is measured the same way"
 
 
 def test_a_platform_without_an_operation_counter_reports_no_number(
@@ -415,6 +416,7 @@ def test_a_platform_without_an_operation_counter_reports_no_number(
     assert result.tree_walked is True
     assert result.tree_ops is None
     assert result.tree_ops_by_library == {}
+    assert result.row_ops is None, "unknown is not zero for the liveness pass either"
 
 
 def test_the_tree_pass_stops_at_its_time_budget_and_resumes(pipeline, library: Fixture) -> None:
@@ -455,6 +457,7 @@ def test_the_tree_pass_paces_itself_to_the_declared_rate(pipeline, library: Fixt
         library.settings,
         orphan_scan_max_seconds=0.0,
         orphan_scan_links_per_second=10.0,
+        liveness_entries_per_second=0.0,
     )
     clock = Clock()
     sweeper = LivenessSweeper(
@@ -682,3 +685,233 @@ def test_one_foreign_file_keeps_the_folder(library: Fixture) -> None:
     assert removed == []
     assert (title / "poster.jpg").is_file()
     assert (title / "tvshow.nfo").is_file()
+
+
+def _source_folders(store: SqliteStateStore) -> list[str]:
+    return sorted({os.path.dirname(row.source_path) for row in store.iter_links()})
+
+
+def test_the_liveness_pass_reads_a_folder_once_instead_of_a_stat_per_row(
+    pipeline, library: Fixture, monkeypatch
+) -> None:
+    """The unit is the directory read: a present row costs no file operation.
+
+    One ``lexists`` per row is a seek per row - 5 915 of them every 30 s on this
+    host's library, which cold is the ~74 s the row pass used to need. A folder's
+    own read answers every row that lives in it, so the pass opens the folder and
+    asks the file only about a name the folder did not list.
+    """
+    pipe, store = pipeline
+    pipe.sync(trigger="first")
+    folders = _source_folders(store)
+    asked: list[str] = []
+    real_exists = fsutil.exists
+
+    def counted(path):
+        asked.append(str(path))
+        return real_exists(path)
+
+    monkeypatch.setattr(liveness_module.fsutil, "exists", counted)
+
+    result = _sweeper(library, store, Clock()).sweep(grace_s=0.0)
+
+    assert result.row_entries == len(list(store.iter_links()))
+    assert result.row_folders == len(folders)
+    assert result.row_continues is False
+    assert asked == [], "every present row was answered by its folder's own read"
+
+
+def test_the_liveness_pass_stops_at_its_entry_budget_and_resumes(
+    pipeline, library: Fixture
+) -> None:
+    """A declared budget, and a cursor: the next tick continues, it does not restart."""
+    pipe, store = pipeline
+    pipe.sync(trigger="first")
+    rows = sorted(store.iter_links(), key=lambda row: row.source_path)
+    folders = _source_folders(store)
+    settings = replace(
+        library.settings,
+        liveness_budget_entries=2,
+        liveness_max_seconds=0.0,
+        liveness_entries_per_second=0.0,
+        orphan_scan_interval_s=0.0,
+    )
+    clock = Clock()
+    sweeper = LivenessSweeper(
+        settings, store, Linker(), clock=clock, wall=clock, sleeper=clock.advance
+    )
+
+    first = sweeper.sweep(grace_s=0.0)
+
+    assert first.row_entries == 2
+    assert first.row_continues is True
+    assert store.get_meta("row_scan_cursor") == rows[1].source_path
+
+    judged = first.row_entries
+    for _ in range(len(folders) + 1):
+        result = sweeper.sweep(grace_s=0.0)
+        judged += result.row_entries
+        if not result.row_continues:
+            break
+
+    assert result.row_continues is False
+    assert judged == len(rows), "a cycle judges every row once, across its ticks"
+    assert store.get_meta("row_scan_cursor") == ""
+
+
+def test_a_hand_run_ignores_the_declared_budget(pipeline, library: Fixture) -> None:
+    """A person typing ``sweep`` asked for the repair; a timer asks for a share."""
+    pipe, store = pipeline
+    pipe.sync(trigger="first")
+    rows = list(store.iter_links())
+    settings = replace(
+        library.settings,
+        liveness_budget_entries=1,
+        liveness_max_seconds=0.0,
+        liveness_entries_per_second=0.0,
+        orphan_scan_interval_s=0.0,
+    )
+    clock = Clock()
+    sweeper = LivenessSweeper(
+        settings, store, Linker(), clock=clock, wall=clock, sleeper=clock.advance
+    )
+
+    result = sweeper.sweep(grace_s=0.0, force_rows=True)
+
+    assert result.row_entries == len(rows)
+    assert result.row_continues is False
+    assert store.get_meta("row_scan_cursor") == ""
+
+
+def test_the_liveness_pass_stops_at_its_time_budget_and_resumes(
+    pipeline, library: Fixture
+) -> None:
+    """A wall-clock cap, not a count: the disk owns the slow variable."""
+    pipe, store = pipeline
+    pipe.sync(trigger="first")
+    rows = sorted(store.iter_links(), key=lambda row: row.source_path)
+    settings = replace(
+        library.settings,
+        liveness_budget_entries=0,
+        liveness_max_seconds=1.0,
+        liveness_entries_per_second=2.0,
+        orphan_scan_interval_s=0.0,
+    )
+    clock = Clock()
+    sweeper = LivenessSweeper(
+        settings, store, Linker(), clock=clock, wall=clock, sleeper=clock.advance
+    )
+
+    first = sweeper.sweep(grace_s=0.0)
+
+    assert first.row_continues is True
+    assert first.row_entries == 2, "1 s at a declared 2 entries/s is 2 entries, then stop"
+    assert store.get_meta("row_scan_cursor") == rows[1].source_path
+
+    second = sweeper.sweep(grace_s=0.0)
+
+    assert second.row_entries >= 1, "the next tick continues past the row it reached"
+
+
+def test_the_liveness_pass_paces_itself_to_the_declared_rate(pipeline, library: Fixture) -> None:
+    """The pass declares a judge rate; its wall time follows from the rows."""
+    pipe, store = pipeline
+    pipe.sync(trigger="first")
+    rows = list(store.iter_links())
+    folders = _source_folders(store)
+    settings = replace(
+        library.settings,
+        liveness_budget_entries=0,
+        liveness_max_seconds=0.0,
+        liveness_entries_per_second=4.0,
+        orphan_scan_interval_s=0.0,
+    )
+    clock = Clock()
+    sweeper = LivenessSweeper(
+        settings, store, Linker(), clock=clock, wall=clock, sleeper=clock.advance
+    )
+    started = clock.now
+
+    result = sweeper.sweep(grace_s=0.0)
+
+    assert result.row_entries == len(rows)
+    assert result.row_folders == len(folders)
+    assert result.row_continues is False
+    assert clock.now - started == pytest.approx(len(rows) / 4.0)
+
+
+def test_an_unreadable_folder_is_asked_row_by_row_and_prunes_nothing(
+    pipeline, library: Fixture, monkeypatch
+) -> None:
+    """An unreadable folder is not an empty one, so the rows are still asked.
+
+    The folder read is an optimisation, never the authority: when it fails the
+    pass falls back to one ``lexists`` per row and reaches the same answer the
+    per-row pass always did.
+    """
+    pipe, store = pipeline
+    pipe.sync(trigger="first")
+    victim = sorted(store.iter_links(), key=lambda row: row.source_path)[0]
+    folder = os.path.dirname(victim.source_path)
+    real_scandir = os.scandir
+    asked: list[str] = []
+
+    def refusing(path):
+        if os.path.normcase(str(path)) == os.path.normcase(folder):
+            raise PermissionError(13, "denied", str(path))
+        return real_scandir(path)
+
+    real_exists = fsutil.exists
+
+    def counted(path):
+        asked.append(os.path.normcase(str(path)))
+        return real_exists(path)
+
+    monkeypatch.setattr(liveness_module.os, "scandir", refusing)
+    monkeypatch.setattr(liveness_module.fsutil, "exists", counted)
+
+    result = _sweeper(library, store, Clock()).sweep(grace_s=0.0)
+
+    assert result.row_entries == len(list(store.iter_links()))
+    assert result.pruned == []
+    assert os.path.normcase(victim.source_path) in asked
+    assert len(asked) <= 1, "only the title whose folder could not be read is asked"
+
+
+def test_a_row_missing_in_an_earlier_chunk_is_pruned_after_the_grace_window(
+    pipeline, library: Fixture
+) -> None:
+    """A chunk boundary must not swallow the row a one-shot ``sweep`` flagged.
+
+    ``sweep`` waits the window once and runs a second pass; with a budget the
+    second pass starts past the row it already flagged, so the rows still waiting
+    out the window have to be re-asked first or the command could never prune.
+    """
+    pipe, store = pipeline
+    pipe.sync(trigger="first")
+    victim = sorted(store.iter_links(), key=lambda row: row.source_path)[0]
+    Path(victim.source_path).unlink()
+    settings = replace(
+        library.settings,
+        liveness_budget_entries=1,
+        liveness_max_seconds=0.0,
+        liveness_entries_per_second=0.0,
+        orphan_scan_interval_s=0.0,
+    )
+    clock = Clock()
+    sweeper = LivenessSweeper(
+        settings, store, Linker(), clock=clock, wall=clock, sleeper=clock.advance
+    )
+    grace = library.settings.liveness_grace_s
+
+    first = sweeper.sweep(grace_s=grace)
+
+    assert first.pruned == [], "inside the grace window the entry stays"
+    assert sweeper.pending == 1
+    assert store.get_meta("row_scan_cursor") == victim.source_path
+
+    clock.advance(grace + 0.5)
+    second = sweeper.sweep(grace_s=grace)
+
+    assert second.pruned == [fsutil.normalise(victim.target_path)]
+    assert not fsutil.exists(victim.target_path)

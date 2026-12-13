@@ -357,6 +357,27 @@ class SqliteStateStore:
         for row in self._conn.execute(query + " ORDER BY target_path", params):
             yield _link(row)
 
+    def links_by_source(
+        self, *, after: str | None = None, limit: int | None = None
+    ) -> list[LinkRecord]:
+        """Rows in ``source_path`` order, resuming after one and stopping at a count.
+
+        ``source_path`` is the primary key, so this is an ordered index scan with
+        no sort, and the cursor is a name rather than an offset that shifts when a
+        row is written or deleted under it. That is what lets a liveness tick read
+        only the rows it will judge instead of the whole table.
+        """
+        query = "SELECT * FROM link"
+        params: list[object] = []
+        if after:
+            query += " WHERE source_path>?"
+            params.append(after)
+        query += " ORDER BY source_path"
+        if limit is not None:
+            query += " LIMIT ?"
+            params.append(limit)
+        return [_link(row) for row in self._conn.execute(query, params)]
+
     def find_by_inode(self, dev: int, ino: int) -> tuple[LinkRecord, ...]:
         rows = self._conn.execute(
             "SELECT * FROM link WHERE (source_dev=? AND source_ino=?) "

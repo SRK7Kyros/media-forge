@@ -313,6 +313,11 @@ the source in place. **Never call, restore or re-implement that tool.**
   `MF_LIVENESS_INTERVAL_SECONDS` (default 30 s, `0` disables it) for anything the
   events missed, then removes the folder NFO and the now-empty directory. The grace
   window is what keeps a downloader's delete-and-recreate from flapping the mirror.
+  **It reads each source folder once, not one `lstat` per row** (5 915 rows in 160
+  folders: 1 950 file operations against 29 575), under
+  `MF_LIVENESS_BUDGET_ENTRIES`/`_MAX_SECONDS`/`_ENTRIES_PER_SECOND` (15000/30/500),
+  resuming from `row_scan_cursor`; a bare `sweep` ignores all three. Numbers:
+  `docs/sweep-budget.md`.
 - **The chain must not depend on the database remembering the entry.** The row
   sweep answers "does this row's source still exist"; a second pass walks the clone
   tree every `MF_ORPHAN_SCAN_INTERVAL_SECONDS` (default 6 h) and removes a
@@ -323,18 +328,15 @@ the source in place. **Never call, restore or re-implement that tool.**
   target, never its absence from the table. **Its schedule lives in the database,
   not in the process**: the daemon starts a `sweep` child every 30 s, and a
   per-process clock made every one of them walk all 16 566 entries of the clone.
-  `sweep` now walks only when `orphan_scan_next_ts` says so, within a declared
-  budget - `MF_ORPHAN_SCAN_BUDGET_ENTRIES` links (2000),
-  `MF_ORPHAN_SCAN_MAX_SECONDS` (60), `MF_ORPHAN_SCAN_LINKS_PER_SECOND` (200) -
-  resumes from `orphan_scan_cursor`, and wakes early only for a run that began
+  `sweep` walks only when `orphan_scan_next_ts` says so, within a declared budget
+  (`MF_ORPHAN_SCAN_BUDGET_ENTRIES` 2000, `_MAX_SECONDS` 60, `_LINKS_PER_SECOND`
+  200), resumes from `orphan_scan_cursor`, and wakes early only for a run that began
   after `orphan_scan_done_ts` and never finished; a second sweep that meets one
-  running exits 4 rather than queueing. A link a row still names is left to
-  the row pass, because the grace window a downloader's delete-and-recreate needs
-  is that pass's; a rowless one is removed the first time a walk sees it, since
-  the process that would have remembered a first sighting does not outlive the
-  command. `sync --full` and the daemon defer to that clock; a bare `sweep` walks
-  now, and `sweep --tree-due` is how a timer says "only if due". Operation counts
-  and how to re-measure them: `docs/sweep-budget.md`.
+  running exits 4. A link a row still names is left to the row pass, whose grace
+  window covers a delete-and-recreate; a rowless one is removed the first time a
+  walk sees it. `sync --full` and the daemon defer to that clock; a bare `sweep`
+  walks now, `sweep --tree-due` is how a timer says "only if due". Counts and
+  re-measurement: `docs/sweep-budget.md`.
 - **A source root that is not readable suspends pruning for everything under it.**
   An unplugged drive reads exactly like "every file was deleted", and 1 100 rows
   would be dropped (and every library marked dirty) before anyone noticed. The
@@ -379,12 +381,9 @@ the source in place. **Never call, restore or re-implement that tool.**
 - **`MF_CLONE_ROOT` is not proof that a library holds only the clone tree.** Jellyfin's
   `/Library/VirtualFolders` carries a `Locations` list per library, and a second entry
   is a tree this tool never writes and never prunes: on 2026-12-02 the Shows library
-  also named a `raiplay` folder under `D:\Shows`, deleted on 11-28, and nine items
-  (six episodes, a season, a series and the folder) survived the completed full scan
-  of 12-01 because Jellyfin
-  skips a location whose path does not exist ("Skipping realtime monitor ... because
-  the path does not exist") and 12.4's item DTO carries no missing flag. The location
-  was removed by hand that evening - no code path here creates or removes one, which
+  also named a `raiplay` folder deleted on 11-28, and nine items survived a completed
+  full scan because Jellyfin skips a location whose path does not exist and 12.4's
+  item DTO carries no missing flag. No code path here creates or removes one, which
   is exactly why the check has to read the list rather than assume it. `jellyfin-check`
   now carries the list through (`LibraryRef.locations`) and exits 1 for any location
   that is not `<clone root>/<library dir>`, then walks each managed library's items and

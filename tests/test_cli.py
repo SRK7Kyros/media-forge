@@ -117,6 +117,11 @@ def test_sync_full_reports_the_sweep_in_its_payload(tmp_path: Path, monkeypatch,
         "ops_per_second",
     }
     assert tree["ops"] is None or tree["ops"] >= 0
+    rows = sweep["rows"]
+    assert rows["entries"] == 0, "an empty clone has no rows to judge"
+    assert rows["continues"] is False
+    assert set(rows) == {"folders", "entries", "continues", "seconds", "ops", "ops_per_second"}
+    assert rows["ops"] is None or rows["ops"] >= 0
 
 
 def test_a_sweep_skips_rather_than_queues_while_a_writer_holds_the_lock(
@@ -141,6 +146,7 @@ def test_a_sweep_skips_rather_than_queues_while_a_writer_holds_the_lock(
     store = SqliteStateStore(library.state / "mediaforge.db")
     try:
         assert store.get_meta("orphan_scan_next_ts") is None, "no walk was started"
+        assert store.get_meta("row_scan_cursor") is None, "no liveness pass ran"
     finally:
         store.close()
 
@@ -160,6 +166,25 @@ def test_a_walk_without_a_counter_says_only_what_it_saw() -> None:
     assert _sweep_lines(result, grace=0) == [
         "no dangling entries",
         "clone-tree walk examined 12 entries",
+    ]
+
+
+def test_the_liveness_pass_reports_what_it_examined_and_what_it_cost() -> None:
+    result = SweepResult(row_folders=160, row_entries=5915, row_seconds=8.0, row_ops=1018)
+
+    assert _sweep_lines(result, grace=0) == [
+        "no dangling entries",
+        "liveness pass examined 5,915 entries in 160 folders "
+        "(1,018 file operations, 127/s over 8.0 s)",
+    ]
+
+
+def test_a_liveness_pass_that_stopped_says_it_continues() -> None:
+    result = SweepResult(row_folders=2, row_entries=40, row_continues=True, row_seconds=0.1)
+
+    assert _sweep_lines(result, grace=0) == [
+        "no dangling entries",
+        "liveness pass examined 40 entries in 2 folders and continues on the next sweep",
     ]
 
 
